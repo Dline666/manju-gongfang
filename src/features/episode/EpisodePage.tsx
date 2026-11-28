@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, Fragment, type DragEvent } from 'react';
 import {
-  ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Copy, Film, Image as ImageIcon, ImagePlus, Layers, ListChecks, Maximize2,
+  ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Copy, Film, Image as ImageIcon, ImageDown, ImagePlus, Layers, ListChecks, Maximize2,
   MoreHorizontal, Plus, Settings2, Sparkles, Trash2, Upload, Wand2, Mic, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -9,13 +9,13 @@ import { speakerName, uid } from '../../domain/types';
 import { episodeLabel, type Episode, type Series } from '../../domain/series';
 import { updateEpisode, updateSeries, useStudio } from '../../store/studio';
 import { finishJob, startJob, updateJob } from '../../store/jobs';
-import { useMediaUrl, useVideo } from '../../store/media';
+import { getMedia, useMediaUrl, useVideo } from '../../store/media';
 import { modelOptions } from '../../lib/models';
 import { endpointById, modelFor } from '../../lib/endpoints';
 import { fixedDescription } from '../../lib/promptBlocks';
 import { imagePrompt } from '../../lib/prompts';
 import { validateProject } from '../../domain/validation';
-import { Button, Field, Modal, StatusChip, copyText, downloadBlob } from '../../components/Ui';
+import { Button, Field, Modal, StatusChip, copyImage, copyText, downloadBlob } from '../../components/Ui';
 import StoryboardImportDialog from './StoryboardImportDialog';
 import { groupAssets, referenceAssetFor, splitFormName } from './assetForms';
 import { taskLabels, useEpisodeGeneration } from './generation';
@@ -475,6 +475,19 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
   const toggleDesc = (id: string) => setOpenDesc(previous => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const assets = episode.assets.filter(asset => asset.kind !== 'voice' && asset.kind === kind);
   const missingImages = assets.filter(asset => !asset.imageId).length;
+  // 资产图最常见的用途是拿去第三方平台图生视频：能直接粘贴就别让人先下载再选文件。
+  const copyAssetImage = async (asset: Asset) => {
+    if (!asset.imageId) { toast.error(`「${asset.name}」还没有设定图。`); return; }
+    const blob = await getMedia(asset.imageId);
+    if (!blob) { toast.error('这张图在本地存储里找不到了，请重新生成或上传。'); return; }
+    await copyImage(blob, asset.name);
+  };
+  const saveAssetImage = async (asset: Asset) => {
+    if (!asset.imageId) { toast.error(`「${asset.name}」还没有设定图。`); return; }
+    const blob = await getMedia(asset.imageId);
+    if (!blob) { toast.error('这张图在本地存储里找不到了，请重新生成或上传。'); return; }
+    downloadBlob(blob, `${asset.name}.png`);
+  };
   const focused = assets.find(asset => asset.id === focusedId);
   const focusIndex = focused ? assets.indexOf(focused) : -1;
   // 左右键翻页，但输入框里按键不该翻。
@@ -550,6 +563,7 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
         onDragStart={event => { if (!asset.imageId) { event.preventDefault(); return; } event.dataTransfer.setData(ASSET_DRAG_TYPE, asset.id); event.dataTransfer.effectAllowed = 'copy'; }}
         onClick={() => setFocusedId(asset.id)}><AssetTableThumb asset={asset} /></button></td>
       <td><div className="asset-row-actions">
+        {asset.imageId && <Button variant="ghost" size="sm" aria-label={`复制${asset.name}图片`} title="复制图片，可直接粘贴到第三方平台" onClick={() => void copyAssetImage(asset)}><Copy size={14} /></Button>}
         <Button variant="ghost" size="sm" aria-label={`生成${asset.name}设定图`} onClick={() => void generation.generateAssetImage(asset.id)}><Sparkles size={14} /></Button>
         {canAddForm && <Button variant="ghost" size="sm" aria-label={`为${splitFormName(asset.name).base}新增形态`} onClick={() => addForm(asset)}><Plus size={14} /></Button>}
       </div></td>
@@ -604,6 +618,8 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
               <div className="row wrap">
                 <Button variant="secondary" size="sm" onClick={() => void copyText(fixedDescription(focused))}><Copy size={14} />复制固定短语</Button>
                 <Button variant="secondary" size="sm" onClick={() => void copyText(imagePrompt(episode, focused, settings.promptTemplates))}><Copy size={14} />复制图片提示词</Button>
+                {focused.imageId && <Button variant="secondary" size="sm" onClick={() => void copyAssetImage(focused)}><Copy size={14} />复制图片</Button>}
+                {focused.imageId && <Button variant="secondary" size="sm" onClick={() => void saveAssetImage(focused)}><ImageDown size={14} />下载图片</Button>}
               </div>
               <Field label="上传设定图（PNG / JPEG / WebP）">
                 <input type="file" accept="image/png,image/jpeg,image/webp" aria-label={`上传「${focused.name}」设定图`}
