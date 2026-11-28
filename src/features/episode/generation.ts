@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Project, Shot, VideoTask } from '../../domain/types';
+import type { Asset, Project, Shot, VideoTask } from '../../domain/types';
 import { speakerName } from '../../domain/types';
 import type { Episode, Series } from '../../domain/series';
 import type { PromptTemplateSet } from '../../domain/types';
@@ -321,14 +321,23 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
    * 给一个资产生设定图。跟视频一样先查内容再查 Key：
    * 固定描述为空时，生出来的图这一镜用不了，先说这件事。
    */
-  async function generateAssetImage(assetId: string, promptText?: string) {
+  /**
+   * 生成一个资产的设定图。
+   * quiet：批量调用时用——不自己弹提示、不另开任务窗，出错抛给外层汇总；
+   * jobId/signal 由批量传入，好让一个任务窗管住整批、一次取消停掉全部。
+   */
+  async function generateAssetImage(assetId: string, promptText?: string, settings?: { quiet?: boolean; signal?: AbortSignal; jobId?: string }) {
+    const quiet = settings?.quiet === true;
+    const ownJob = !settings?.jobId;
     const state = getStudio();
     const series = state.series.find(item => item.id === seriesId);
     const live = series?.episodes.find(item => item.id === episodeId);
     const asset = live?.assets.find(item => item.id === assetId);
-    if (!asset) { toast.error('资产已不存在，本次不生成。'); return; }
+    if (!asset) { if (quiet) throw new Error('资产已不存在'); toast.error('资产已不存在，本次不生成。'); return; }
     if (!(promptText ?? '').trim() && !asset.lock.trim() && !asset.description.trim()) {
-      toast.error(`「${asset.name}」还没有固定描述，先生成会得到一张对不上后续镜头的图。请先补上。`);
+      const message = `「${asset.name}」还没有固定描述，先生成会得到一张对不上后续镜头的图。请先补上。`;
+      if (quiet) throw new Error(message);
+      toast.error(message);
       return;
     }
     try {
@@ -340,9 +349,12 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
       const hash = fixedHash(fixedDescription(asset));
       const model = auth.model;
       const controller = new AbortController();
-      const jobId = startJob({ kind: 'image', label: `生成「${asset.name}」设定图`, cancel: () => controller.abort() });
+      const jobId = settings?.jobId ?? startJob({ kind: 'image', label: `生成「${asset.name}」设定图`, cancel: () => controller.abort() });
+      // 宿主的取消信号（批量那个「停止」）要能停掉当前这张。
+      const relay = () => controller.abort();
+      settings?.signal?.addEventListener('abort', relay, { once: true });
       try {
-        updateJob(jobId, { detail: '生成图片中' });
+        if (!quiet) updateJob(jobId, { detail: '生成图片中' });
         // 参考图按资产动态解析：来源资产换了设定图，引用它的形态也跟着用新图。
         const source = referenceAssetFor(asset, live!.assets);
         const sourceImage = source?.imageId ? await getMedia(source.imageId) : undefined;
@@ -355,14 +367,63 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
         if (getStudio().settings.imageProvider !== provider || modelFor(getStudio().settings, provider, 'image') !== model) throw new Error('图片模型设置已改变，请重新确认。');
         const imageId = await putMedia(await generatedImageBlob(result));
         setAssetImage(seriesId, episodeId, assetId, imageId);
-        finishJob(jobId, 'done');
-        toast.success(`「${asset.name}」的设定图已保存。`);
+        if (ownJob) finishJob(jobId, 'done');
+        if (!quiet) toast.success(`「${asset.name}」的设定图已保存。`);
       } catch (error) {
-        finishJob(jobId, 'failed', error instanceof ApiError ? error.code : undefined);
+        if (ownJob) finishJob(jobId, 'failed', error instanceof ApiError ? error.code : undefined);
         throw error;
+      } finally {
+        settings?.signal?.removeEventListener('abort', relay);
       }
     } catch (error) {
+      if (quiet) throw error;
       toast.error(errorMessage(error));
+    }
+  }
+
+  /**
+   * 批量补齐设定图：只处理还没图的资产，逐个串行跑。
+   * 串行不是为了慢，是为了钱和命：同时打十条很可能撞上并发限流，
+   * 中途失败也说不清哪几张已经扣过费。一次一张，失败就记下来继续下一张。
+   */
+  async function generateAssetImages(assetIds: string[]) {
+    const live = getStudio().series.find(item => item.id === seriesId)?.episodes.find(item => item.id === episodeId);
+    if (!live) { toast.error('本集内容已不存在。'); return; }
+    const targets = assetIds
+      .map(id => live.assets.find(asset => asset.id === id))
+      .filter((asset): asset is Asset => Boolean(asset && !asset.imageId));
+    if (!targets.length) { toast.error('这批资产都已经有设定图了，不需要再生成。'); return; }
+    const ready = targets.filter(asset => asset.lock.trim() || asset.description.trim());
+    const skipped = targets.filter(asset => !asset.lock.trim() && !asset.description.trim());
+    if (!ready.length) { toast.error('这些资产都还没有固定描述，先生成会得到对不上后续镜头的图。请先补齐描述。'); return; }
+    let auth: ReturnType<typeof credentials>;
+    try { auth = credentials(getStudio().settings.imageProvider, 'image'); }
+    catch (error) { toast.error(errorMessage(error)); return; }
+    // 描述被改动时 generateAssetImage 会自己丢结果并抛错，这里不再重复校验。
+    const controller = new AbortController();
+    const jobId = startJob({ kind: 'image', label: `补齐设定图（${ready.length} 个）`, cancel: () => controller.abort() });
+    const failed: string[] = [];
+    let done = 0;
+    try {
+      for (const [index, asset] of ready.entries()) {
+        if (controller.signal.aborted) break;
+        updateJob(jobId, { detail: `第 ${index + 1}/${ready.length} 张：${asset.name}` });
+        try {
+          await generateAssetImage(asset.id, undefined, { quiet: true, signal: controller.signal, jobId });
+          done++;
+        } catch (error) {
+          if (controller.signal.aborted) break;
+          failed.push(`${asset.name}：${errorMessage(error)}`);
+        }
+      }
+      if (controller.signal.aborted) finishJob(jobId, 'failed', 'request_aborted');
+      else finishJob(jobId, 'done');
+    } finally {
+      const parts = [`已生成 ${done} 张设定图`];
+      if (skipped.length) parts.push(`跳过 ${skipped.length} 个没有描述的资产`);
+      if (failed.length) parts.push(`失败 ${failed.length} 个：${failed.slice(0, 3).join('；')}${failed.length > 3 ? '……' : ''}`);
+      if (done && !failed.length && !skipped.length) toast.success(parts.join('，'));
+      else toast.error(parts.join('，'));
     }
   }
 
@@ -377,7 +438,7 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
   return {
     batch, busy, queryError,
     setBatch, prepare, run, uploadVideo, uploadAudio, retrieve, removeVideo,
-    generateAssetImage, uploadAssetImage,
+    generateAssetImage, generateAssetImages, uploadAssetImage,
     updatePrompt: (id: string, value: string) => setBatch(previous => previous && previous.kind === 'video' ? { ...previous, prompts: { ...previous.prompts, [id]: value } } : previous),
     resetPrompt: (id: string) => {
       const shot = episode.shots.find(item => item.id === id);

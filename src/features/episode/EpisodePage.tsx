@@ -4,14 +4,14 @@ import {
   MoreHorizontal, Plus, Settings2, Sparkles, Trash2, Upload, Wand2, Mic, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { Asset, Shot } from '../../domain/types';
+import type { Asset, Settings, Shot } from '../../domain/types';
 import { speakerName, uid } from '../../domain/types';
 import { episodeLabel, type Episode, type Series } from '../../domain/series';
 import { updateEpisode, updateSeries, useStudio } from '../../store/studio';
 import { finishJob, startJob, updateJob } from '../../store/jobs';
 import { useMediaUrl, useVideo } from '../../store/media';
 import { modelOptions } from '../../lib/models';
-import { modelFor } from '../../lib/endpoints';
+import { endpointById, modelFor } from '../../lib/endpoints';
 import { fixedDescription } from '../../lib/promptBlocks';
 import { imagePrompt } from '../../lib/prompts';
 import { validateProject } from '../../domain/validation';
@@ -467,11 +467,14 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
   const [focusedId, setFocusedId] = useState<string | undefined>(undefined);
   // 描述默认折三行；长的固定短语折起来才看得见整张表。
   const [openDesc, setOpenDesc] = useState<Set<string>>(new Set());
+  // 批量补齐设定图要先确认：一次可能扣好几张的钱，不能点一下就出去。
+  const [batchConfirming, setBatchConfirming] = useState(false);
   useEffect(() => { if (open) setKind(initialKind); }, [open, initialKind]);
   // 换分类或关窗时回列表：停在上一类的某张图上会让人以为点错了。
-  useEffect(() => { setFocusedId(undefined); }, [kind, open]);
+  useEffect(() => { setFocusedId(undefined); setBatchConfirming(false); }, [kind, open]);
   const toggleDesc = (id: string) => setOpenDesc(previous => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const assets = episode.assets.filter(asset => asset.kind !== 'voice' && asset.kind === kind);
+  const missingImages = assets.filter(asset => !asset.imageId).length;
   const focused = assets.find(asset => asset.id === focusedId);
   const focusIndex = focused ? assets.indexOf(focused) : -1;
   // 左右键翻页，但输入框里按键不该翻。
@@ -553,7 +556,8 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
     </tr>;
   };
 
-  return <Modal open={open} onClose={onClose} wide fixed title="角色 / 场景 / 道具设置"
+  return <>
+    <Modal open={open} onClose={onClose} wide fixed title="角色 / 场景 / 道具设置"
     description="资产按集存放。固定描述会逐字进入提示词，改了要让相关镜头重新生成。">
     <div className="assets-kind-bar">
       <select className="assets-kind-select" aria-label="资产分类" value={kind} onChange={event => setKind(event.target.value as 'character' | 'scene' | 'prop')}>
@@ -561,6 +565,10 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
           <option key={value} value={value}>{assetKindLabel[value]}</option>)}
       </select>
       <span className="small muted">{assets.length} 个{assetKindLabel[kind]}</span>
+      {/* 一次补齐这一类里所有没图的资产；有图的不动，避免重复扣费。 */}
+      <Button variant="secondary" size="sm" className="ml-auto" disabled={!missingImages} onClick={() => setBatchConfirming(true)}>
+        <Sparkles size={14} /> 补齐设定图{missingImages ? `（缺 ${missingImages}）` : ''}
+      </Button>
     </div>
     {assets.length === 0 ? <p className="muted">这一集还没有{assetKindLabel[kind]}资产。导入分镜时会自动建好。</p>
       : !focused ? <div className="asset-table-wrap"><table className="asset-table assets-dialog-table">
@@ -614,7 +622,11 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
       <Button variant="secondary" onClick={onClose}>关闭</Button>
     </div>}
     {focused && <div className="row end"><Button variant="secondary" onClick={onClose}>关闭</Button></div>}
-  </Modal>;
+  </Modal>
+    {/* 确认框自己是一个弹窗，必须与资产弹窗平级，不能嵌进去。 */}
+    <AssetBatchConfirm open={batchConfirming} onClose={() => setBatchConfirming(false)} assets={assets} settings={settings}
+      onStart={() => void generation.generateAssetImages(assets.map(asset => asset.id))} />
+  </>;
 }
 
 function ModelsDialog({ open, onClose, navigate }: { open: boolean; onClose: () => void; navigate: (route: string) => void }) {
@@ -651,7 +663,30 @@ function MoreDialog({ open, onClose, navigate, episode }: { open: boolean; onClo
   </Modal>;
 }
 
-function PreviewDialog({ open, episode, onClose }: { open: boolean; episode: Episode; onClose: () => void }) {
+/** 批量补齐设定图前的确认：说清几张、花谁的钱、哪些会被跳过。 */
+function AssetBatchConfirm({ open, onClose, assets, settings, onStart }: {
+  open: boolean; onClose: () => void; assets: Asset[]; settings: Settings; onStart: () => void;
+}) {
+  const targets = assets.filter(asset => !asset.imageId);
+  const ready = targets.filter(asset => asset.lock.trim() || asset.description.trim());
+  const skipped = targets.length - ready.length;
+  const endpoint = endpointById(settings, settings.imageProvider);
+  const model = modelFor(settings, settings.imageProvider, 'image');
+  return <Modal open={open} onClose={onClose} title="确认补齐设定图" description="确认后才会调用付费接口。一张一张来，可以随时在任务托盘里停下。">
+    <div className="stack">
+      <p className="small">将生成 <strong>{ready.length}</strong> 张设定图，使用 {endpoint?.name ?? settings.imageProvider} · {model || '未选择模型'}。</p>
+      {skipped > 0 && <p className="small muted">另有 {skipped} 个资产还没写固定描述，这次会跳过——先补描述再生成，否则出的图和后续镜头对不上。</p>}
+      <p className="small muted">已经有设定图的资产不会被重做，不会重复扣费。参考图会跟着各自的挂载一起发送。</p>
+      <ul className="small muted batch-list">{ready.slice(0, 6).map(asset => <li key={asset.id}>{asset.name}</li>)}</ul>
+      {ready.length > 6 && <p className="small muted">其余 {ready.length - 6} 个按各自描述生成。</p>}
+      <div className="row end">
+        <Button variant="secondary" onClick={onClose}>取消</Button>
+        <Button disabled={!ready.length} onClick={() => { onClose(); onStart(); }}>确认并开始生成</Button>
+      </div>
+    </div>
+  </Modal>;
+}
+  function PreviewDialog({ open, episode, onClose }: { open: boolean; episode: Episode; onClose: () => void }) {
   return <Modal open={open} onClose={onClose} wide title="预览本集" description="按镜号顺序播放已导入或已生成的视频。">
     <div className="preview-strip">{episode.shots.map(shot => <ShotPreview key={shot.id} episode={episode} shot={shot} />)}</div>
   </Modal>;
