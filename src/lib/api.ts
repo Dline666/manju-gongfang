@@ -8,7 +8,7 @@ const messages: Record<string, string> = {
   provider_auth_failed: '模型平台拒绝了此 Key，请检查密钥及账号地区。', provider_forbidden: '账号尚未开通此模型权限，请在官方平台检查。',
   invalid_model: '模型 ID 不符合平台要求，请到设置页检查。', provider_not_found: '模型或任务不存在，可能已过期。',
   endpoint_model_unavailable: '该端点下没有这个模型或渠道：请检查模型 ID，以及中转站的分组/渠道是否覆盖它。',
-  endpoint_timeout: '端点在两分钟内没有返回：模型可能正在排队，或这条线路暂时不通。这次请求可能已经送达，请先到平台确认是否计费，再决定要不要重试。',
+  endpoint_timeout: '端点在限定时间内没有返回：模型可能正在排队，或这条线路暂时不通。这次请求可能已经送达，请先到平台确认是否计费，再决定要不要重试。',
   provider_rejected: '模型平台拒绝了请求，请检查内容、模型权限及参考图。', invalid_images: '参考图格式或组合无效，首尾帧不能与参考图模式混用。',
   invalid_upstream_response: '服务商返回的图片数据不符合预期：请确认端点兼容 OpenAI 图片接口，并按 b64_json 返回图片。',
   upstream_too_large: '服务商返回的数据过大，请稍后重试或换用其他端点。',
@@ -63,12 +63,14 @@ export class ApiError extends Error {
   readonly hint?: string;
   /** 服务商返回的原文：单独一行展示，便于判断是模型、分组还是内容的问题。 */
   readonly detail?: string;
-  constructor(public code: string, public status = 0, readonly retryAfter?: number, detail?: string) {
-    super(messages[code] || '服务请求未完成，请检查模型配置和网络。');
+  constructor(public code: string, public status = 0, readonly retryAfter?: number, detail?: string, message?: string) {
+    super(message || messages[code] || '服务请求未完成，请检查模型配置和网络。');
     this.detail = detail;
     this.hint = hintFor(code, status);
   }
 }
+/** 设置页的页签名。报错时说清「缺哪一家的哪一个 Key」，别让人对着四家猜。 */
+const capabilityLabel: Record<Capability, string> = { script: '剧本', image: '生图', video: '视频', speech: '配音' };
 /**
  * 取出某个端点的调用凭据：provider 是协议（后端只认协议），endpointId 是本地记账键。
  * 自定义端点额外带 baseUrl；模型 ID 按能力取，一个端点可以剧本与生图各用一个模型。
@@ -78,7 +80,9 @@ export function credentials(endpointId: string, capability: Capability) {
   const endpoint = endpointById(state.settings, endpointId);
   if (!endpoint) throw new ApiError('missing_endpoint');
   const key = state.keys[endpointId];
-  if (!key) throw new ApiError('missing_key');
+  // 「请先在设置页填写对应的 API Key」这句没说缺哪家：配了生图却去点视频的人，
+  // 会以为自己明明配好了。这里把端点名和能力一起写进提示。
+  if (!key) throw new ApiError('missing_key', 0, undefined, undefined, `「${endpoint.name}」的${capabilityLabel[capability]} Key 还没填：请到 设置 → ${capabilityLabel[capability]} 里填上再试。`);
   return {
     endpointId,
     provider: endpoint.protocol,

@@ -11,7 +11,7 @@ type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 type Dependencies = {
   fetch?: Fetcher;
   resolveHost?: (host: string) => Promise<string[]>;
-  timeouts?: { body?: number; generation?: number; query?: number; media?: number; firstByte?: number; idle?: number };
+  timeouts?: { body?: number; generation?: number; image?: number; query?: number; media?: number; firstByte?: number; idle?: number };
 };
 
 const MiB = 1024 * 1024;
@@ -649,7 +649,7 @@ export function createHandler(dependencies: Dependencies = {}) {
     Boolean((globalThis as typeof globalThis & { Deno?: { resolveDns?: unknown } }).Deno?.resolveDns);
   // 流式聊天不能用「总时长」当上限：一篇小说本来就写得久。
   // firstByte 管「多久没开始回话」，idle 管「中途卡住多久算断」。
-  const timeouts = { body: 15_000, generation: 120_000, query: 20_000, media: 90_000, firstByte: 120_000, idle: 90_000, ...dependencies.timeouts };
+  const timeouts = { body: 15_000, generation: 120_000, image: 300_000, query: 20_000, media: 90_000, firstByte: 120_000, idle: 90_000, ...dependencies.timeouts };
 
   /**
    * 自定义端点的 Base URL：字符串判定 + DNS 判定，两层都过才放行。
@@ -674,10 +674,12 @@ export function createHandler(dependencies: Dependencies = {}) {
   }
 
   async function upstream(request: Request, url: string, key: string, options: {
-    body?: ObjectValue; form?: FormData; paid?: boolean; gemini?: boolean; max?: number; headers?: Record<string, string>; surfaceErrors?: boolean;
+    body?: ObjectValue; form?: FormData; paid?: boolean; gemini?: boolean; max?: number; headers?: Record<string, string>; surfaceErrors?: boolean; timeout?: number;
   } = {}): Promise<ObjectValue> {
     const paid = options.paid === true;
-    const scope = deadline(paid ? timeouts.generation : timeouts.query, request.signal,
+    // 生图是同步出图，排队 + 出图常常超过两分钟；视频只是提交任务，几秒就回。
+    // 所以生图单独给时限，别和「提交」这种快请求共用一条上限。
+    const scope = deadline(options.timeout ?? (paid ? timeouts.generation : timeouts.query), request.signal,
       new Fault(options.surfaceErrors ? "endpoint_timeout" : paid ? "submission_unknown" : "upstream_timeout", 504));
     let response: Response | undefined;
     try {
@@ -1105,7 +1107,7 @@ export function createHandler(dependencies: Dependencies = {}) {
           // 参考图存在时不静默丢掉：要么明确要求换模型，要么按官方字段发出去。
           const reference = referenceImage(input.reference);
           const selectedModel = siliconflowModel(input.model, reference !== undefined);
-          const data = await upstream(request, ENDPOINTS.siliconflow, key, { paid: true, headers: { "X-Enable-Watermark": "0" }, body: {
+          const data = await upstream(request, ENDPOINTS.siliconflow, key, { paid: true, timeout: timeouts.image, headers: { "X-Enable-Watermark": "0" }, body: {
             model: selectedModel,
             prompt: text(input.prompt, 32_000, "invalid_prompt"),
             negative_prompt: "水印, 文字, 签名, logo, 低质量, 模糊",
@@ -1131,10 +1133,10 @@ export function createHandler(dependencies: Dependencies = {}) {
             form.append("n", "1");
             form.append("response_format", "b64_json");
             form.append("image", referenceBlob(reference), `reference.${reference.extension}`);
-            const edited = await upstream(request, `${base}/images/edits`, key, { paid: true, surfaceErrors: true, max: LIMITS.image, form });
+            const edited = await upstream(request, `${base}/images/edits`, key, { paid: true, timeout: timeouts.image, surfaceErrors: true, max: LIMITS.image, form });
             return json(customImage(edited));
           }
-          const data = await upstream(request, `${base}/images/generations`, key, { paid: true, surfaceErrors: true, max: LIMITS.image, body: {
+          const data = await upstream(request, `${base}/images/generations`, key, { paid: true, timeout: timeouts.image, surfaceErrors: true, max: LIMITS.image, body: {
             model: customModel(input.model),
             prompt, n: 1, response_format: "b64_json",
           } });
@@ -1154,15 +1156,15 @@ export function createHandler(dependencies: Dependencies = {}) {
             form.append("n", "1");
             form.append("output_format", "png");
             form.append("image", referenceBlob(reference), `reference.${reference.extension}`);
-            data = await upstream(request, ENDPOINTS.openaiEdits, key, { paid: true, max: LIMITS.image, form });
+            data = await upstream(request, ENDPOINTS.openaiEdits, key, { paid: true, timeout: timeouts.image, max: LIMITS.image, form });
           } else {
-            data = await upstream(request, ENDPOINTS.openai, key, { paid: true, max: LIMITS.image, body: {
+            data = await upstream(request, ENDPOINTS.openai, key, { paid: true, timeout: timeouts.image, max: LIMITS.image, body: {
               model: selectedModel, prompt, n: 1, output_format: "png",
             } });
           }
         } else {
           // 火山方舟 Seedream 的 image 字段接受 base64 data URL（单图可传字符串），传了就按图生图处理。
-          data = await upstream(request, ENDPOINTS.seedream, key, { paid: true, max: LIMITS.image, body: {
+          data = await upstream(request, ENDPOINTS.seedream, key, { paid: true, timeout: timeouts.image, max: LIMITS.image, body: {
             model: model(input.model, "doubao-seedream-5-5-261028", /^(?:doubao-seedream-|ep-)[A-Za-z0-9._-]+$/),
             prompt, size: "2K", response_format: "b64_json", output_format: "png",
             ...(reference ? { image: reference.url } : {}),

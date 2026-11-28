@@ -41,7 +41,8 @@ try {
   await page.locator('.chat-failure').waitFor({ timeout: 30000 });
   const text = (await page.locator('.chat-failure').textContent() || '').replace(/\s+/g, ' ');
   const checks = {
-    显示端点超时: text.includes('两分钟内没有返回'),
+    // 时限现在按请求类型分（生图 5 分钟、提交类 2 分钟），文案不再写死「两分钟」。
+    显示端点超时: text.includes('限定时间内没有返回'),
     提醒可能已送达: text.includes('已经送达'),
     提醒先查计费: text.includes('计费'),
     不再显示含糊的提交结果未知: !text.includes('未收到服务商明确结果'),
