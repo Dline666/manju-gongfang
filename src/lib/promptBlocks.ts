@@ -123,18 +123,21 @@ const DATA_SOURCES: Record<PromptKindId, DataBlockDef[]> = {
   'image-character': [
     { source: 'image.task', title: '任务与风格' },
     { source: 'image.subject', title: '固定短语' },
+    { source: 'image.reference', title: '参考图关系' },
     { source: 'image.style', title: '风格块' },
     { source: 'image.skills', title: '附加 Skill' },
   ],
   'image-scene': [
     { source: 'image.task', title: '任务与风格' },
     { source: 'image.subject', title: '固定短语' },
+    { source: 'image.reference', title: '参考图关系' },
     { source: 'image.style', title: '风格块' },
     { source: 'image.skills', title: '附加 Skill' },
   ],
   'image-prop': [
     { source: 'image.task', title: '任务与风格' },
     { source: 'image.subject', title: '固定短语' },
+    { source: 'image.reference', title: '参考图关系' },
     { source: 'image.style', title: '风格块' },
     { source: 'image.skills', title: '附加 Skill' },
   ],
@@ -282,7 +285,9 @@ function extractPropsInput(project: Project): string {
 
 const selectedSkills = (project: Project, ids: SkillId[], overrides?: Record<string, string>) => effectiveSkills(overrides).filter(s => project.skills.includes(s.id) && ids.includes(s.id)).map(s => `【${s.name}】${s.template}`).join('\n');
 
-export interface RenderContext { project: Project; asset?: Asset; shot?: Shot; global?: PromptTemplateSet }
+export interface ReferenceMount { name: string; form?: string }
+/** 挂载的参考图是什么。form 是「阿青 · 战损」里那个「战损」。 */
+export interface RenderContext { project: Project; asset?: Asset; shot?: Shot; global?: PromptTemplateSet; reference?: ReferenceMount }
 
 const AUDIO_MODES = { original: '原声', dubbing: '后期配音', silent: '静音' } as const;
 
@@ -327,6 +332,7 @@ export function renderData(source: PromptDataSource, ctx: RenderContext): string
       return lines.filter(Boolean).join('\n');
     }
     case 'image.subject': return asset ? `主体：${asset.name}\n${fixedDescription(asset)}` : '';
+    case 'image.reference': return ctx.reference ? referenceText(ctx.reference) : '';
     case 'image.style': return styleBlockText(effectiveStyle(project, ctx.global));
     case 'image.skills': return selectedSkills(project, ['image'], ctx.global?.builtinSkills);
     case 'video.heading': return shot ? `第${shot.number}镜，${shot.duration}秒。\n风格：${project.style}` : '';
@@ -363,7 +369,16 @@ export function renderData(source: PromptDataSource, ctx: RenderContext): string
   }
 }
 
-const roleNames = { reference_image: '参考图', first_frame: '首帧', last_frame: '尾帧' };
+/**
+   * 参考图不能只是「多挂一张图」：不写清它代表谁、要沿用什么，
+   * 模型会把两张图当成两个主体，出图里直接冒出两个人。
+   */
+  export function referenceText(reference: ReferenceMount): string {
+    const who = reference.form ? `${reference.name}（${reference.form}）` : reference.name;
+    return `参考图：${who}的当前设定图。沿用其中的人物外观、服装、材质与配色，只按上面的主体描述做本资产的改动，其余保持一致。`;
+  }
+
+  const roleNames = { reference_image: '参考图', first_frame: '首帧', last_frame: '尾帧' };
 
 function existingAssets(project: Project, kind: 'character' | 'scene' | 'prop'): string {
   const list = project.assets.filter(asset => asset.kind === kind);

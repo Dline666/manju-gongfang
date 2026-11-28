@@ -265,6 +265,15 @@ function ShotRow({ series, episode, shot, selected, onSelect, onPatch, generatio
   // 存档里记着有视频、本机却取不回来：必须说清楚要人重选，不能装作还在。
   const missingLocalVideo = !!shot.video && !shot.video.url && !video?.url;
   const assets = shot.assetIds.flatMap(id => { const asset = assetOf(episode, id); return asset ? [asset] : []; });
+  const promptText = generation.defaultPrompt(shot, settings.promptTemplates);
+  const [showPrompt, setShowPrompt] = useState(false);
+  // 分镜这一格里的图，多数时候就是拿去第三方平台做图生视频的输入，能直接复制就别让人先下载。
+  const copyShotImage = async (asset: Asset) => {
+    if (!asset.imageId) { toast.error(`「${asset.name}」还没有设定图，先生成再复制。`); return; }
+    const blob = await getMedia(asset.imageId);
+    if (!blob) { toast.error('这张图在本地存储里找不到了，请重新生成或上传。'); return; }
+    await copyImage(blob, asset.name);
+  };
 
   return <tr className={`shot-row ${selected ? 'is-selected' : ''} ${active ? 'is-active' : ''}`} id={`shot-${shot.number}`}>
     <td className="col-index">
@@ -302,6 +311,7 @@ function ShotRow({ series, episode, shot, selected, onSelect, onPatch, generatio
               <div className="row tight"><strong className="truncate small">{asset.name}</strong><span className="tag subtle">{assetKindLabel[asset.kind]}</span></div>
               <p className="small muted asset-chip-desc">{asset.lock || asset.description || '未填固定描述'}</p>
             </div>
+            {asset.imageId && <button className="icon-button asset-chip-copy" aria-label={`复制${asset.name}图片`} title="复制图片，可直接粘贴到第三方平台" onClick={() => void copyShotImage(asset)}><Copy size={12} /></button>}
           </div>)}
         <button className="dialogue-add" onClick={onActive}><Plus size={12} /> 贴图</button>
         {blocking && shot.continuity && <details className="blocking-note"><summary>站位 / 连续性</summary><p className="small muted">{shot.continuity}</p></details>}
@@ -312,7 +322,7 @@ function ShotRow({ series, episode, shot, selected, onSelect, onPatch, generatio
       <div className="stack-tight prompt-cell">
         <div className="row between tight">
           <span className="tag subtle">{shot.camera || '未设机位'}</span>
-          <button className="icon-button" aria-label={`复制第${shot.number}镜提示词`} onClick={() => void copyText(generation.defaultPrompt(shot, settings.promptTemplates))}><Copy size={13} /></button>
+          <button className="icon-button" aria-label={`复制第${shot.number}镜提示词`} title="复制完整提示词" onClick={() => void copyText(promptText)}><Copy size={13} /></button>
         </div>
         <p className="prompt-text">{shot.visual || '未填画面描述'}</p>
         {shot.action && <p className="small muted prompt-action">动作：{shot.action}</p>}
@@ -325,8 +335,18 @@ function ShotRow({ series, episode, shot, selected, onSelect, onPatch, generatio
             {modelOptions(settings, 'seedance', 'video').concat(modelOptions(settings, 'minimax', 'video')).map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
           </select>
           <span className="small muted">{series.aspect} · {shot.duration}s</span>
-          <button className="icon-button" aria-label="全屏查看本镜提示词" onClick={() => void copyText(generation.defaultPrompt(shot, settings.promptTemplates))}><Maximize2 size={12} /></button>
+          <button className="icon-button" aria-label="全屏查看本镜提示词" title="全屏查看提示词" onClick={() => setShowPrompt(true)}><Maximize2 size={12} /></button>
         </div>
+        {/* 原来这个按钮名写「全屏查看」、行为却是复制，跟旁边的复制按钮重复。这里给它真的打开一份全文。 */}
+        <Modal open={showPrompt} onClose={() => setShowPrompt(false)} wide title={`第${shot.number}镜 · 视频提示词`} description="第三方平台直接粘这一份；在这里改动不影响存档。">
+          <div className="stack">
+            <textarea rows={16} readOnly value={promptText} aria-label={`第${shot.number}镜视频提示词全文`} />
+            <div className="row end">
+              <Button variant="secondary" onClick={() => void copyText(promptText)}><Copy size={14} />复制提示词</Button>
+              <Button variant="secondary" onClick={() => setShowPrompt(false)}>关闭</Button>
+            </div>
+          </div>
+        </Modal>
         <Button size="sm" className="generate-video" disabled={running} onClick={() => generation.prepare('video', [shot.id])}>
           {running ? taskLabels[shot.task!.status] : shot.video ? '重新生成视频' : '生成视频'}
         </Button>
@@ -489,6 +509,15 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
     downloadBlob(blob, `${asset.name}.png`);
   };
   const focused = assets.find(asset => asset.id === focusedId);
+  // 详情里显示/复制的图片提示词，必须跟真发出去的那份一致：挂了参考图就要把关系写进去。
+  const focusedMount = (() => {
+    if (!focused) return undefined;
+    const source = referenceAssetFor(focused, episode.assets);
+    if (!source?.imageId) return undefined;
+    const form = splitFormName(source.name).form;
+    return { name: source.name, ...(form ? { form } : {}) };
+  })();
+  const focusedPrompt = focused ? imagePrompt(episode, focused, settings.promptTemplates, focusedMount) : '';
   const focusIndex = focused ? assets.indexOf(focused) : -1;
   // 左右键翻页，但输入框里按键不该翻。
   useEffect(() => {
@@ -614,10 +643,10 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
               </Field>
               {!focused.lock.trim() && <span className="tag warning">未锁定 · 生成视频前必须补上</span>}
               <p className="muted">关联镜头：{currentShotNumbers(episode, focused.id).join('、') || '未被引用'}</p>
-              <Field label="完整图片提示词"><textarea rows={6} readOnly value={imagePrompt(episode, focused, settings.promptTemplates)} /></Field>
+              <Field label="完整图片提示词" hint={focusedMount ? `已挂载参考图：${focusedMount.name}。生成时这张图会一起发送。` : undefined}><textarea rows={6} readOnly value={focusedPrompt} aria-label="完整图片提示词" /></Field>
               <div className="row wrap">
                 <Button variant="secondary" size="sm" onClick={() => void copyText(fixedDescription(focused))}><Copy size={14} />复制固定短语</Button>
-                <Button variant="secondary" size="sm" onClick={() => void copyText(imagePrompt(episode, focused, settings.promptTemplates))}><Copy size={14} />复制图片提示词</Button>
+                <Button variant="secondary" size="sm" onClick={() => void copyText(focusedPrompt)}><Copy size={14} />复制图片提示词</Button>
                 {focused.imageId && <Button variant="secondary" size="sm" onClick={() => void copyAssetImage(focused)}><Copy size={14} />复制图片</Button>}
                 {focused.imageId && <Button variant="secondary" size="sm" onClick={() => void saveAssetImage(focused)}><ImageDown size={14} />下载图片</Button>}
               </div>

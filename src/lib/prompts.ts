@@ -4,11 +4,11 @@
 import type { Asset, Project, PromptKindId, PromptTemplateSet, Shot } from '../domain/types';
 import { renderPrompt, type PromptBlock, type PromptKind, type PromptSpec } from './promptSpec';
 import { applyVariables, promptVariables } from './promptTemplates';
-import { dataSourcesFor, findSkill, renderData, type RenderContext } from './promptBlocks';
+import { dataSourcesFor, findSkill, renderData, type ReferenceMount, type RenderContext } from './promptBlocks';
 import { effectivePlan, effectiveSkillId, effectiveStyle } from './promptScope';
 
-export { parseSceneHead, fixedDescription, assetSpecs, assetPromptGroups, assetText, fullAssetText, visualKinds } from './promptBlocks';
-export type { ExtractCategory } from './promptBlocks';
+export { parseSceneHead, fixedDescription, assetSpecs, assetPromptGroups, assetText, fullAssetText, visualKinds, referenceText } from './promptBlocks';
+export type { ExtractCategory, ReferenceMount } from './promptBlocks';
 
 /**
  * 按块计划拼出一个 spec：
@@ -82,11 +82,15 @@ export function imageKindFor(asset: Asset): PromptKindId {
   return 'image-character';
 }
 
-export function imageSpec(project: Project, asset: Asset, global?: PromptTemplateSet): PromptSpec {
-  return buildSpec(project, imageKindFor(asset), { asset }, global);
+/**
+ * 参考图不只是一张附件：挂上去就必须在提示词里说清它代表谁。
+ * 参考图来源资产没有图时传 undefined——不能写一句指向不存在的图。
+ */
+export function imageSpec(project: Project, asset: Asset, global?: PromptTemplateSet, reference?: ReferenceMount): PromptSpec {
+  return buildSpec(project, imageKindFor(asset), { asset, ...(reference ? { reference } : {}) }, global);
 }
-export function imagePrompt(project: Project, asset: Asset, global?: PromptTemplateSet): string {
-  return renderPrompt(imageSpec(project, asset, global));
+export function imagePrompt(project: Project, asset: Asset, global?: PromptTemplateSet, reference?: ReferenceMount): string {
+  return renderPrompt(imageSpec(project, asset, global, reference));
 }
 
 export function videoSpec(project: Project, shot: Shot, global?: PromptTemplateSet): PromptSpec {

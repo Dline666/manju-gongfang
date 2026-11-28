@@ -6,11 +6,11 @@ import type { PromptTemplateSet } from '../../domain/types';
 import { getStudio, setAssetImage, updateEpisode } from '../../store/studio';
 import { releaseVideo, setVideo } from '../../store/media';
 import { ApiError, callApi, callBinary, credentials, errorMessage, type ImageResult } from '../../lib/api';
-import { videoPrompt, imagePrompt, fixedDescription } from '../../lib/prompts';
+import { videoPrompt, imagePrompt, fixedDescription, referenceText } from '../../lib/prompts';
 import { fixedHash, generatedImageBlob, validateImage } from '../../lib/imageFile';
 import { modelFor } from '../../lib/endpoints';
 import { validateProject } from '../../domain/validation';
-import { referenceAssetFor } from './assetForms';
+import { referenceAssetFor, splitFormName } from './assetForms';
 import { joinSpeech } from '../../lib/dubbing';
 import { putMedia, getMedia, blobDataUrl, mediaDuration } from '../../store/media';
 import { finishJob, startJob, updateJob } from '../../store/jobs';
@@ -343,7 +343,16 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
     try {
       const provider = state.settings.imageProvider;
       const auth = credentials(provider, 'image');
-      const prompt = (promptText ?? '').trim() || imagePrompt(live!, asset, state.settings.promptTemplates);
+      // 参考图先解析再拼提示词：只有图真的取到了，提示词里才写「参考图是某某」。
+      // 反过来先写文字再取图，取不到就会留下一句指向不存在的图的话。
+      const source = referenceAssetFor(asset, live!.assets);
+      const sourceImage = source?.imageId ? await getMedia(source.imageId) : undefined;
+      const reference = sourceImage ? await blobDataUrl(sourceImage) : undefined;
+      const form = source ? splitFormName(source.name).form : '';
+      const mount = sourceImage && source ? { name: source.name, ...(form ? { form } : {}) } : undefined;
+      const custom = (promptText ?? '').trim();
+      // 自定义提示词也要带上参考图关系，否则图上去了、话没上去，模型只看到两张无关的图。
+      const prompt = custom ? (mount ? `${custom}\n\n${referenceText(mount)}` : custom) : imagePrompt(live!, asset, state.settings.promptTemplates, mount);
       if (!prompt.trim()) throw new Error('图片提示词不能为空：请在提示词设置里补充内容。');
       // 记下提交时的模型与固定描述：中途被改掉就把结果丢掉，不能悄悄写进存档。
       const hash = fixedHash(fixedDescription(asset));
@@ -355,10 +364,6 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
       settings?.signal?.addEventListener('abort', relay, { once: true });
       try {
         if (!quiet) updateJob(jobId, { detail: '生成图片中' });
-        // 参考图按资产动态解析：来源资产换了设定图，引用它的形态也跟着用新图。
-        const source = referenceAssetFor(asset, live!.assets);
-        const sourceImage = source?.imageId ? await getMedia(source.imageId) : undefined;
-        const reference = sourceImage ? await blobDataUrl(sourceImage) : undefined;
         const result = await callApi<ImageResult>('image', { provider: auth.provider, key: auth.key, model: auth.model, ...(auth.baseUrl ? { baseUrl: auth.baseUrl } : {}), prompt, ...(reference ? { reference } : {}) }, controller.signal);
         const after = getStudio().series.find(item => item.id === seriesId)?.episodes.find(item => item.id === episodeId);
         const nowAsset = after?.assets.find(item => item.id === assetId);

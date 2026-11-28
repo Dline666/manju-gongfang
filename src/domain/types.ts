@@ -70,7 +70,7 @@ export type PromptDataSource =
   | 'extract.scenes.shots' | 'extract.scenes.existing'
   | 'extract.props.shots' | 'extract.props.existing'
   | 'director.screenplay' | 'director.skills' | 'director.assets'
-  | 'image.task' | 'image.subject' | 'image.style' | 'image.skills'
+  | 'image.task' | 'image.subject' | 'image.reference' | 'image.style' | 'image.skills'
   | 'video.heading' | 'video.visual' | 'video.continuity' | 'video.references' | 'video.action'
   | 'video.dialogue' | 'video.audio' | 'video.assets' | 'video.style' | 'video.skills';
 /**

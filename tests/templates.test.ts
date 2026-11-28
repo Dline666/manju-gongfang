@@ -72,7 +72,7 @@ test('数据源清单按 kind 覆盖三类提取与四个步骤，且不属于�
   assert.deepEqual(dataSourcesFor('extract-props').map(item => item.source), ['extract.props.shots', 'extract.props.existing']);
   assert.ok(dataSourcesFor('director').some(item => item.source === 'director.screenplay'));
   for (const kind of ['image-character', 'image-scene', 'image-prop'] as const) {
-    assert.deepEqual(dataSourcesFor(kind).map(item => item.source), ['image.task', 'image.subject', 'image.style', 'image.skills'], `${kind} 的数据源`);
+    assert.deepEqual(dataSourcesFor(kind).map(item => item.source), ['image.task', 'image.subject', 'image.reference', 'image.style', 'image.skills'], `${kind} 的数据源`);
   }
   assert.ok(dataSourcesFor('video').some(item => item.source === 'video.assets'));
   for (const kind of ['script', 'director', 'image-character', 'image-scene', 'image-prop', 'video'] as const) {
@@ -168,6 +168,16 @@ test('风格设定：作品覆盖优先，其次全局，最后空', () => {
   const empty = makeProject({ v: 3, overrides: { style: {} } });
   assert.deepEqual(effectiveStyle(empty, global), {}, '显式空的风格覆盖不跟随全局');
   assert.deepEqual(effectiveStyle(project), {}, '都没有时是空：系统不预置画风文案');
+});
+
+test('挂了参考图，图片提示词要说清它代表谁；没挂就一个字都不提', () => {
+  const project = makeProject();
+  const plain = imagePrompt(project, scene);
+  assert.ok(!plain.includes('参考图：'), '没挂参考图时不能凭空出现参考图段');
+  const withRef = imagePrompt(project, scene, undefined, { name: '阿青', form: '战损' });
+  assert.ok(withRef.includes('参考图：阿青（战损）的当前设定图'), '要说清图是谁的、哪个形态');
+  assert.ok(withRef.includes('沿用其中的人物外观、服装、材质与配色'), '还要说清这张图用来沿用什么');
+  assert.ok(withRef.indexOf('参考图：') > withRef.indexOf('主体：'), '参考图关系排在主体描述之后');
 });
 
 test('风格设定展开到图片/视频提示词，project.style 仍保留', () => {
