@@ -179,11 +179,14 @@ details.alert.fold ul{margin-top:2px}
 .asset-reference-drop:hover .asset-reference-clear,.asset-reference-clear:focus-visible{opacity:1}
 .asset-table-thumb[draggable=true]{cursor:grab}
 .asset-table-thumb[draggable=true]:active{cursor:grabbing}
-.asset-row-actions{display:grid;grid-template-columns:repeat(2,30px);gap:4px;justify-content:end}
+.asset-row-actions{display:grid;grid-auto-flow:column;grid-auto-columns:30px;gap:4px;justify-content:end}
 .asset-row-actions [data-slot=button]{width:30px;height:30px;padding:0!important}
 .search-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:9px 12px;border:1px solid var(--site-border);border-radius:10px;background:#151618;color:var(--site-fg);text-align:left;font-size:13px}
 .search-select-trigger:hover{border-color:#3b3f44}
 .search-select-trigger[aria-expanded=true]{border-color:var(--site-accent);box-shadow:0 0 0 2px #22cbb811}
+/* 弹窗打开时 Radix 给 body 加了 pointer-events:none，toast 会跟着变成点不到的死按钮
+   （删除后的「撤销」就栽在这）。pointer-events 是继承的，但子元素显式设 auto 就能重新可点。 */
+[data-sonner-toast]{pointer-events:auto}
 .search-select-popover{width:min(380px,calc(100vw - 24px))!important;padding:8px!important}
 .search-select-input{font-size:12px;padding:7px 10px;margin-bottom:6px}
 .search-select-list{max-height:300px;overflow:auto;display:flex;flex-direction:column;gap:2px}
@@ -470,7 +473,8 @@ details.alert.fold ul{margin-top:2px}
 .asset-table.assets-dialog-table th:nth-child(4){width:110px}
 .asset-table.assets-dialog-table th:nth-child(5){width:88px}
 .asset-table.assets-dialog-table th:nth-child(6){width:88px}
-.asset-table.assets-dialog-table th:nth-child(7){width:96px}
+/* 3 个 30px 图标 + 两道 4px 间距 = 98px，再留一点余量，否则最后一个图标会被挤到下一行。 */
+.asset-table.assets-dialog-table th:nth-child(7){width:112px}
 .asset-table-thumb .asset-thumb-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;height:100%;background:#121416;font-size:12px;color:var(--site-ink-whisper)}
 /* 「图在本机丢了」和「还没生成过」必须看得出区别：前者要重做，后者要新做。 */
 .asset-table-thumb .asset-thumb-empty.is-missing{color:var(--site-generate);border:1px dashed var(--site-generate-line);background:var(--site-raised)}

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { parseSavedStudio } from './schema';
 import { migratePromptConfig } from '../lib/promptBlocks';
 import { migrateSettings } from '../lib/endpoints';
-import { defaultSettings, defaultStyle, uid, type Project, type Settings, type ProviderStatus } from '../domain/types';
+import { defaultSettings, defaultStyle, uid, type Asset, type Project, type Settings, type ProviderStatus, type Shot } from '../domain/types';
 import {
   makeSeries, makeEpisode, nextEpisodeNumber, migrateProjectsToSeries, episodeFromProject,
   findEpisode, isAspect, isResolution,
@@ -238,6 +238,80 @@ export function updateEpisode(
       return next;
     }),
   }));
+}
+
+/**
+ * 删除资产后的还原凭据。
+ * 只记「被这次删除改动的那些字段」——撤销时如果整集回滚，会把这期间改的提示词、
+ * 刚生成的视频一起抹掉，那是比误删更难发现的事故。
+ */
+export interface AssetDeletionRecord {
+  seriesId: string;
+  episodeId: string;
+  asset: Asset;
+  /** 原来在数组里的位置：撤销放回原位，分组顺序才不会乱。 */
+  index: number;
+  imageId?: string;
+  shots: Array<{ id: string; assetIds: string[]; references: Shot['references']; dialogues: Shot['dialogues'] }>;
+  /** 原本把这个资产当参考图挂着的其他资产。 */
+  referrers: string[];
+}
+
+/**
+ * 删除一个资产，并把它在四处的引用一起收干净。
+ * 台词只说「谁说的」，删人不能删词：speakerId 置空，台词原样留着。
+ */
+export function deleteAsset(seriesId: string, episodeId: string, assetId: string): AssetDeletionRecord | undefined {
+  const episode = findEpisode(state.series.find(item => item.id === seriesId), episodeId);
+  const index = episode ? episode.assets.findIndex(asset => asset.id === assetId) : -1;
+  if (!episode || index < 0) return undefined;
+  const asset = episode.assets[index];
+  const touched = episode.shots.filter(shot =>
+    shot.assetIds.includes(assetId) || shot.references.some(ref => ref.assetId === assetId) || shot.dialogues.some(line => line.speakerId === assetId));
+  const record: AssetDeletionRecord = {
+    seriesId, episodeId, asset, index,
+    ...(asset.imageId ? { imageId: asset.imageId } : {}),
+    shots: touched.map(shot => ({
+      id: shot.id,
+      assetIds: [...shot.assetIds],
+      references: shot.references.map(ref => ({ ...ref })),
+      dialogues: shot.dialogues.map(line => ({ ...line })),
+    })),
+    referrers: episode.assets.filter(item => item.id !== assetId && item.referenceAssetId === assetId).map(item => item.id),
+  };
+  updateEpisode(seriesId, episodeId, current => ({
+    ...current,
+    assets: current.assets
+      .filter(item => item.id !== assetId)
+      // 挂在它上面的参考图要回落，否则生成时才报「来源已删除」。
+      .map(item => item.referenceAssetId === assetId ? { ...item, referenceAssetId: undefined } : item),
+    shots: current.shots.map(shot => ({
+      ...shot,
+      assetIds: shot.assetIds.filter(id => id !== assetId),
+      references: shot.references.filter(ref => ref.assetId !== assetId),
+      dialogues: shot.dialogues.map(line => line.speakerId === assetId ? { ...line, speakerId: '' } : line),
+    })),
+  }), { only: touched.map(shot => shot.id), reason: '引用的资产已删除' });
+  return record;
+}
+
+/** 撤销删除：把资产放回原位，只回填它当初被改动过的字段。 */
+export function restoreAssetDeletion(record: AssetDeletionRecord) {
+  const { seriesId, episodeId, asset } = record;
+  updateEpisode(seriesId, episodeId, current => {
+    const assets = [...current.assets];
+    if (!assets.some(item => item.id === asset.id)) assets.splice(Math.max(0, Math.min(record.index, assets.length)), 0, asset);
+    const snapshots = new Map(record.shots.map(shot => [shot.id, shot]));
+    return {
+      ...current,
+      assets: assets.map(item => record.referrers.includes(item.id) ? { ...item, referenceAssetId: asset.id } : item),
+      shots: current.shots.map(shot => {
+        const snapshot = snapshots.get(shot.id);
+        if (!snapshot) return shot;
+        return { ...shot, assetIds: snapshot.assetIds, references: snapshot.references, dialogues: snapshot.dialogues };
+      }),
+    };
+  });
 }
 
 /** 图片生成回写：只把用到该资产的镜头标为待更新。 */

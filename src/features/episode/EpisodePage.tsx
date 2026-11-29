@@ -7,9 +7,9 @@ import { toast } from 'sonner';
 import type { Asset, Settings, Shot } from '../../domain/types';
 import { speakerName, uid } from '../../domain/types';
 import { episodeLabel, type Episode, type Series } from '../../domain/series';
-import { updateEpisode, updateSeries, useStudio } from '../../store/studio';
+import { deleteAsset, getStudio, restoreAssetDeletion, updateEpisode, updateSeries, useStudio } from '../../store/studio';
 import { finishJob, startJob, updateJob } from '../../store/jobs';
-import { getMedia, isMediaMissing, useMediaUrl, useMediaVersion, useVideo } from '../../store/media';
+import { getMedia, isMediaMissing, scheduleRemoveMedia, useMediaUrl, useMediaVersion, useVideo } from '../../store/media';
 import { modelOptions } from '../../lib/models';
 import { endpointById, modelFor } from '../../lib/endpoints';
 import { fixedDescription } from '../../lib/promptBlocks';
@@ -524,6 +524,8 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
   const [openDesc, setOpenDesc] = useState<Set<string>>(new Set());
   // 批量补齐设定图要先确认：一次可能扣好几张的钱，不能点一下就出去。
   const [batchConfirming, setBatchConfirming] = useState(false);
+  // 删除形态要先确认：它会连带清掉分镜里的引用，撤销窗口之外就真没了。
+  const [pendingDelete, setPendingDelete] = useState<Asset | undefined>(undefined);
   useEffect(() => { if (open) setKind(initialKind); }, [open, initialKind]);
   // 换分类或关窗时回列表：停在上一类的某张图上会让人以为点错了。
   useEffect(() => { setFocusedId(undefined); setBatchConfirming(false); }, [kind, open]);
@@ -598,6 +600,31 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
     toast.success(`已新增「${baseName} · 新形态」，改好名字和描述再生成设定图。`);
   };
 
+  const deleteForm = (asset: Asset) => {
+    const record = deleteAsset(series.id, episode.id, asset.id);
+    if (!record) { toast.error('这个资产已经不在了。'); return; }
+    // 图片延后删：撤销回来却发现图没了，比不能撤销更糟。先把清理排上，撤销时取消。
+    // 同一张图若还被别的资产挂着，就别动它——形态继承的是基础形态的图，删错会连带毁掉别人的设定图。
+    const scheduled = record.imageId && !JSON.stringify(getStudio()).includes(record.imageId);
+    const cancelCleanup = scheduled && record.imageId ? scheduleRemoveMedia(record.imageId) : () => {};
+    const baseName = splitFormName(asset.name).base;
+    toast.success(`已删除「${asset.name}」，${record.shots.length} 个镜头已标为待更新。`, {
+      duration: 8000,
+      action: {
+        label: '撤销',
+        onClick: () => {
+          cancelCleanup();
+          restoreAssetDeletion(record);
+          // 还原到它原来的那一组里，并且展开——否则不许人看见，等于没恢复。
+          const restored = getStudio().series.find(item => item.id === series.id)?.episodes.find(item => item.id === episode.id);
+          const base = restored?.assets.find(item => item.kind === asset.kind && !splitFormName(item.name).form && item.name.trim() === baseName.trim());
+          if (base) setExpandedForms(previous => new Set(previous).add(base.id));
+          toast.success(`已恢复「${asset.name}」`);
+        },
+      },
+    });
+  };
+
   const renderAssetRow = (asset: Asset, role: 'base' | 'form', hasForms: boolean) => {
     const { form } = splitFormName(asset.name);
     const source = referenceAssetFor(asset, assets);
@@ -633,6 +660,8 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
         {asset.imageId && <Button variant="ghost" size="sm" aria-label={`复制${asset.name}图片`} title="复制图片，可直接粘贴到第三方平台" onClick={() => void copyAssetImage(asset)}><Copy size={14} /></Button>}
         <Button variant="ghost" size="sm" aria-label={`生成${asset.name}设定图`} onClick={() => void generation.generateAssetImage(asset.id)}><Sparkles size={14} /></Button>
         {canAddForm && <Button variant="ghost" size="sm" aria-label={`为${splitFormName(asset.name).base}新增形态`} onClick={() => addForm(asset)}><Plus size={14} /></Button>}
+        {/* 只给形态行：基础行牵连整组镜头，这次不碰。 */}
+        {isForm && <Button variant="ghost" size="sm" aria-label={`删除「${asset.name}」`} title="删除这个形态" onClick={() => setPendingDelete(asset)}><Trash2 size={14} /></Button>}
       </div></td>
     </tr>;
   };
@@ -709,6 +738,9 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
     {/* 确认框自己是一个弹窗，必须与资产弹窗平级，不能嵌进去。 */}
     <AssetBatchConfirm open={batchConfirming} onClose={() => setBatchConfirming(false)} assets={assets} settings={settings}
       onStart={ids => void generation.generateAssetImages(ids)} />
+    {pendingDelete && <AssetDeleteConfirm asset={pendingDelete} episode={episode}
+      onClose={() => setPendingDelete(undefined)}
+      onConfirm={() => { const target = pendingDelete; setPendingDelete(undefined); deleteForm(target); }} />}
   </>;
 }
 
@@ -721,6 +753,26 @@ function ModelsDialog({ open, onClose, navigate }: { open: boolean; onClose: () 
       <p>视频：<strong>{settings.videoProvider}</strong> · {modelFor(settings, settings.videoProvider, 'video')}</p>
       <p>配音：{settings.speechModel}</p>
       <div className="row end"><Button variant="secondary" onClick={onClose}>关闭</Button><Button onClick={() => { onClose(); navigate('settings'); }}>打开模型配置</Button></div>
+    </div>
+  </Modal>;
+}
+
+/** 删除形态前的确认：把它会连带什么写清楚，别让人删完才发现分镜里少了一个人。 */
+function AssetDeleteConfirm({ asset, episode, onClose, onConfirm }: {
+  asset: Asset; episode: Episode; onClose: () => void; onConfirm: () => void;
+}) {
+  const shots = episode.shots.filter(shot =>
+    shot.assetIds.includes(asset.id) || shot.references.some(ref => ref.assetId === asset.id) || shot.dialogues.some(line => line.speakerId === asset.id));
+  const lines = episode.shots.flatMap(shot => shot.dialogues.filter(line => line.speakerId === asset.id));
+  return <Modal open onClose={onClose} title="删除这个形态" description="删完提示里会留 8 秒「撤销」，过期才真删。">
+    <div className="stack">
+      <p className="small">将删除 <strong>{asset.name}</strong>（{assetKindLabel[asset.kind]}）。</p>
+      <ul className="small muted batch-list">
+        <li>关联 {shots.length} 个镜头：这些镜头会取消挂载它，并被标为「待更新」。</li>
+        <li>{lines.length ? `${lines.length} 句台词用它说话：台词保留，说话人改成旁白。` : '没有台词用它说话。'}</li>
+        {asset.imageId && <li>设定图会一并删除；在撤销窗口内撤回则不会删。</li>}
+      </ul>
+      <div className="row end"><Button variant="secondary" onClick={onClose}>取消</Button><Button onClick={onConfirm}>删除</Button></div>
     </div>
   </Modal>;
 }

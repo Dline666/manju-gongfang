@@ -57,6 +57,33 @@ export async function putMedia(blob: Blob, id = crypto.randomUUID()) {
   missingMedia.delete(id); bumpMedia();
   return id;
 }
+/** 立刻从本地存储里删掉一份素材。找不到也算成功——目的就是「它不在」。 */
+export async function removeMedia(id: string) {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => { const tx = db.transaction('media', 'readwrite'); tx.objectStore('media').delete(id); tx.oncomplete = () => resolve(); tx.onerror = () => reject(new Error('本地素材删除失败。')); tx.onabort = () => reject(new Error('素材删除被中断。')); });
+  missingMedia.delete(id); bumpMedia();
+}
+
+/**
+ * 延后删除：删除资产要能撤销，撤销回来却找不到图，比不能撤销更糟。
+ * 所以先排一个定时清理，撤销时取消它。
+ * 定时器挂在模块作用域，弹窗关掉也不会丢——不然关窗就把垃圾永久留在存储里。
+ */
+const scheduledMedia = new Map<string, ReturnType<typeof setTimeout>>();
+export function scheduleRemoveMedia(id: string, delayMs = 8_000) {
+  const existing = scheduledMedia.get(id);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => { scheduledMedia.delete(id); void removeMedia(id).catch(() => {}); }, delayMs);
+  scheduledMedia.set(id, timer);
+  return () => cancelRemoveMedia(id);
+}
+export function cancelRemoveMedia(id: string) {
+  const timer = scheduledMedia.get(id);
+  if (timer) clearTimeout(timer);
+  scheduledMedia.delete(id);
+}
+export function isMediaScheduledForRemoval(id: string) { return scheduledMedia.has(id); }
+
 export async function getMedia(id: string): Promise<Blob | undefined> {
   const db = await openDb(); return new Promise((resolve, reject) => { const req = db.transaction('media').objectStore('media').get(id); req.onsuccess = () => { const blob = req.result as Blob | undefined; const wasMissing = missingMedia.has(id); if (blob) missingMedia.delete(id); else missingMedia.add(id); if (wasMissing !== !blob) bumpMedia(); resolve(blob); }; req.onerror = () => reject(new Error('素材读取失败。')); });
 }
