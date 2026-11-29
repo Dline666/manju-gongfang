@@ -72,8 +72,10 @@ test('数据源清单按 kind 覆盖三类提取与四个步骤，且不属于�
   assert.deepEqual(dataSourcesFor('extract-props').map(item => item.source), ['extract.props.shots', 'extract.props.existing']);
   assert.ok(dataSourcesFor('director').some(item => item.source === 'director.screenplay'));
   for (const kind of ['image-character', 'image-scene', 'image-prop'] as const) {
-    assert.deepEqual(dataSourcesFor(kind).map(item => item.source), ['image.task', 'image.subject', 'image.reference', 'image.style', 'image.skills'], `${kind} 的数据源`);
+    assert.deepEqual(dataSourcesFor(kind).map(item => item.source), ['image.task', 'image.subject', 'image.style', 'image.skills'], `${kind} 的数据源`);
   }
+  // 参考图说明不再走数据块列表，而是生成时强制前置（见 tests/prompts 的顺序断言）。
+  assert.ok(!dataSourcesFor('video').some(item => item.source === 'video.references'), '附件顺序不能同时出现在数据块里，否则会重复两遍');
   assert.ok(dataSourcesFor('video').some(item => item.source === 'video.assets'));
   for (const kind of ['script', 'director', 'image-character', 'image-scene', 'image-prop', 'video'] as const) {
     assert.ok(dataSourcesFor(kind).some(item => item.source.endsWith('skills')), `${kind} 必须有 Skill 数据源`);
@@ -177,7 +179,19 @@ test('挂了参考图，图片提示词要说清它代表谁；没挂就一个�
   const withRef = imagePrompt(project, scene, undefined, { name: '阿青', form: '战损' });
   assert.ok(withRef.includes('参考图：阿青（战损）的当前设定图'), '要说清图是谁的、哪个形态');
   assert.ok(withRef.includes('沿用其中的人物外观、服装、材质与配色'), '还要说清这张图用来沿用什么');
-  assert.ok(withRef.indexOf('参考图：') > withRef.indexOf('主体：'), '参考图关系排在主体描述之后');
+  assert.equal(withRef.indexOf('参考图：'), 0, '图注要排在最前面：模型先知道图是谁，再看画面描述');
+});
+
+test('视频提示词的第一句就是附件编号，排在所有用户块之前', () => {
+  const project = makeProject();
+  // 用户在模板里写的块：如果附件说明排在它后面，模型会先按文字把主体脑补完。
+  const custom = makeProject({ v: 3 });
+  const spec = videoSpec(custom, custom.shots[0]);
+  const first = spec.blocks[0];
+  assert.equal(first.id, 'data.video.references');
+  assert.ok(first.locked, '前置块是系统块，不进用户模板计划');
+  assert.ok(videoPrompt(custom, custom.shots[0]).startsWith('图1：') || videoPrompt(custom, custom.shots[0]).startsWith('本镜没有挂载附件图'),
+    '视频提示词开头必须是附件说明');
 });
 
 test('风格设定展开到图片/视频提示词，project.style 仍保留', () => {

@@ -124,21 +124,18 @@ const DATA_SOURCES: Record<PromptKindId, DataBlockDef[]> = {
   'image-character': [
     { source: 'image.task', title: '任务与风格' },
     { source: 'image.subject', title: '固定短语' },
-    { source: 'image.reference', title: '参考图关系' },
     { source: 'image.style', title: '风格块' },
     { source: 'image.skills', title: '附加 Skill' },
   ],
   'image-scene': [
     { source: 'image.task', title: '任务与风格' },
     { source: 'image.subject', title: '固定短语' },
-    { source: 'image.reference', title: '参考图关系' },
     { source: 'image.style', title: '风格块' },
     { source: 'image.skills', title: '附加 Skill' },
   ],
   'image-prop': [
     { source: 'image.task', title: '任务与风格' },
     { source: 'image.subject', title: '固定短语' },
-    { source: 'image.reference', title: '参考图关系' },
     { source: 'image.style', title: '风格块' },
     { source: 'image.skills', title: '附加 Skill' },
   ],
@@ -146,7 +143,6 @@ const DATA_SOURCES: Record<PromptKindId, DataBlockDef[]> = {
     { source: 'video.heading', title: '镜头开头' },
     { source: 'video.visual', title: '画面与开场' },
     { source: 'video.continuity', title: '承接上一镜' },
-    { source: 'video.references', title: '附件顺序' },
     { source: 'video.action', title: '动作与运镜' },
     { source: 'video.dialogue', title: '对白节奏' },
     { source: 'video.audio', title: '音频模式' },
@@ -158,6 +154,18 @@ const DATA_SOURCES: Record<PromptKindId, DataBlockDef[]> = {
 
 export function dataSourcesFor(kind: PromptKindId): DataBlockDef[] {
   return DATA_SOURCES[kind] ?? [];
+}
+
+/**
+ * 附件编号说明：图1/图2 与真正发出去的图片顺序一一对应。
+ * 它不再走数据块列表——见 prompts.ts 里的「前置块」，永远排在最前面。
+ */
+export function videoAttachmentsText(project: Project, shot: Shot): string {
+  const plan = shotAttachments(project.assets, shot);
+  const lines = plan.attached.map(attachmentLine);
+  if (plan.missing.length) lines.push(`（未附图）：${plan.missing.map(item => item.name).join('、')} —— 这些资产还没有设定图，本次不会发送`);
+  if (plan.dropped.length) lines.push(`（超出上限未发送）：${plan.dropped.join('、')} —— 一次最多 ${MAX_ATTACHMENTS} 张`);
+  return lines.length ? lines.join('\n') : '本镜没有挂载附件图，画面将完全按文字生成。';
 }
 
 // ── Skill 库 ──────────────────────────────────────────────────
@@ -348,15 +356,7 @@ export function renderData(source: PromptDataSource, ctx: RenderContext): string
       const previous = project.shots[index - 1];
       return previous?.end ? `上一镜终点：${previous.end}` : '';
     }
-    case 'video.references': {
-      if (!shot) return '';
-      // 编号必须与请求里真正发出去的图片顺序一致，所以两处都读同一个解析器。
-      const plan = shotAttachments(project.assets, shot);
-      const lines = plan.attached.map(attachmentLine);
-      if (plan.missing.length) lines.push(`（未附图）：${plan.missing.map(item => item.name).join('、')} —— 这些资产还没有设定图，本次不会发送`);
-      if (plan.dropped.length) lines.push(`（超出上限未发送）：${plan.dropped.join('、')} —— 一次最多 ${MAX_ATTACHMENTS} 张`);
-      return lines.length ? lines.join('\n') : '本镜没有挂载附件图，画面将完全按文字生成。';
-    }
+    case 'video.references': return shot ? videoAttachmentsText(project, shot) : '';
     case 'video.action': return shot ? `动作：${shot.action}\n运镜：${shot.camera}\n终点：${shot.end}` : '';
     case 'video.dialogue': {
       if (!shot) return '';

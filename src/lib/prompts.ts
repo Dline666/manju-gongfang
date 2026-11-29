@@ -4,7 +4,7 @@
 import type { Asset, Project, PromptKindId, PromptTemplateSet, Shot } from '../domain/types';
 import { renderPrompt, type PromptBlock, type PromptKind, type PromptSpec } from './promptSpec';
 import { applyVariables, promptVariables } from './promptTemplates';
-import { dataSourcesFor, findSkill, renderData, type ReferenceMount, type RenderContext } from './promptBlocks';
+import { dataSourcesFor, findSkill, renderData, referenceText, videoAttachmentsText, type ReferenceMount, type RenderContext } from './promptBlocks';
 import { effectivePlan, effectiveSkillId, effectiveStyle } from './promptScope';
 
 export { parseSceneHead, fixedDescription, assetSpecs, assetPromptGroups, assetText, fullAssetText, visualKinds, referenceText } from './promptBlocks';
@@ -12,8 +12,25 @@ export type { ExtractCategory, ReferenceMount } from './promptBlocks';
 
 /**
  * 按块计划拼出一个 spec：
- * 用户写的块在前；这一步选中的 Skill 紧跟其后；作品数据不是模板块，由系统固定附带，排在最后。
+ * 图片编号说明永远在最前；用户写的块其次；这一步选中的 Skill 紧跟其后；作品数据由系统固定附带，排在最后。
  */
+/**
+ * 前置块：图片编号说明排第一，不管用户模板怎么写。
+ * 这部分是「给模型看的图注」——图1是谁、图2是谁。排在画面描述后面时，
+ * 模型往往已经先按文字把主体脑补完了，再看到图也只会当成补充。
+ */
+function leadBlocks(kind: PromptKind, project: Project, ctx: Omit<RenderContext, 'project'>): PromptBlock[] {
+  const lead: PromptBlock[] = [];
+  if (kind === 'video' && ctx.shot) {
+    // id 用 data.* 前缀：系统注入的数据块都是锁定块，跟模板块区分开。
+    lead.push({ id: 'data.video.references', label: '附件顺序', locked: true, reason: '放在最前：告诉模型哪张图是谁', text: videoAttachmentsText(project, ctx.shot) });
+  }
+  if (kind.startsWith('image-') && ctx.reference) {
+    lead.push({ id: 'data.image.reference', label: '参考图关系', locked: true, reason: '放在最前：告诉模型这张图代表谁', text: referenceText(ctx.reference) });
+  }
+  return lead.filter(block => block.text.trim());
+}
+
 function buildSpec(project: Project, kind: PromptKind, ctx: Omit<RenderContext, 'project'> = {}, global?: PromptTemplateSet): PromptSpec {
   const style = effectiveStyle(project, global);
   const vars = promptVariables(project, style);
@@ -35,7 +52,7 @@ function buildSpec(project: Project, kind: PromptKind, ctx: Omit<RenderContext, 
       id: `data.${def.source}`, label: def.title, locked: true, reason: '作品数据，由系统自动附带',
       text: applyVariables(renderData(def.source, { project, ...ctx, global }), vars),
     }));
-  return { kind, blocks: [...userBlocks, ...skillBlocks, ...dataBlocks] };
+  return { kind, blocks: [...leadBlocks(kind, project, ctx), ...userBlocks, ...skillBlocks, ...dataBlocks] };
 }
 
 export function scriptSpec(project: Project, global?: PromptTemplateSet): PromptSpec {
