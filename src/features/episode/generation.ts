@@ -9,6 +9,7 @@ import { ApiError, callApi, callBinary, credentials, errorMessage, type ImageRes
 import { videoPrompt, imagePrompt, fixedDescription, referenceText } from '../../lib/prompts';
 import { fixedHash, generatedImageBlob, validateImage } from '../../lib/imageFile';
 import { modelFor } from '../../lib/endpoints';
+import { shotAttachments } from '../../lib/shotAttachments';
 import { validateProject } from '../../domain/validation';
 import { referenceAssetFor, splitFormName } from './assetForms';
 import { joinSpeech } from '../../lib/dubbing';
@@ -214,12 +215,14 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
           if (!current.prompts[id]?.trim()) throw new Error(`镜头 ${shot.number} 的视频提示词为空，剩余任务未提交。`);
           if (shot.task && ['queued', 'running', 'submitting'].includes(shot.task.status)) continue;
           const images: { url: string; role: 'reference_image' | 'first_frame' | 'last_frame' }[] = [];
-          for (const reference of shot.references) {
-            const asset = episode.assets.find(item => item.id === reference.assetId);
-            const image = asset?.imageId ? await getMedia(asset.imageId) : undefined;
-            if (!image) throw new Error(`镜头 ${shot.number} 的参考图不在本机，请重新导入。`);
-            images.push({ url: await blobDataUrl(image), role: reference.role });
+          // 顺序必须和提示词里的「图N」逐条对应：两处都读 shotAttachments。
+          const plan = shotAttachments(episode.assets, shot);
+          for (const attachment of plan.attached) {
+            const image = await getMedia(attachment.imageId);
+            if (!image) throw new Error(`镜头 ${shot.number} 的「${attachment.name}」图不在本机，请重新生成或上传。`);
+            images.push({ url: await blobDataUrl(image), role: attachment.role });
           }
+          if (!images.length) toast(`镜头 ${shot.number} 没有可发送的附件图，画面将完全按文字生成。`);
           const task: VideoTask = {
             provider: current.provider === 'minimax' ? 'minimax' : 'seedance',
             model: current.model, status: 'submitting', revision: current.revision, createdAt: new Date().toISOString(),

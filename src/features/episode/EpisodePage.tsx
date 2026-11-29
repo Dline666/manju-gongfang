@@ -14,6 +14,7 @@ import { modelOptions } from '../../lib/models';
 import { endpointById, modelFor } from '../../lib/endpoints';
 import { fixedDescription } from '../../lib/promptBlocks';
 import { imagePrompt } from '../../lib/prompts';
+import { shotAttachments } from '../../lib/shotAttachments';
 import { validateProject } from '../../domain/validation';
 import { Button, Field, Modal, StatusChip, copyImage, copyText, downloadBlob } from '../../components/Ui';
 import StoryboardImportDialog from './StoryboardImportDialog';
@@ -265,6 +266,8 @@ function ShotRow({ series, episode, shot, selected, onSelect, onPatch, generatio
   // 存档里记着有视频、本机却取不回来：必须说清楚要人重选，不能装作还在。
   const missingLocalVideo = !!shot.video && !shot.video.url && !video?.url;
   const assets = shot.assetIds.flatMap(id => { const asset = assetOf(episode, id); return asset ? [asset] : []; });
+  // 附件顺序只有一份来源：提示词、请求、这里的「图N」都读它。
+  const plan = shotAttachments(episode.assets, shot);
   const promptText = generation.defaultPrompt(shot, settings.promptTemplates);
   const [showPrompt, setShowPrompt] = useState(false);
   // 分镜这一格里的图，多数时候就是拿去第三方平台做图生视频的输入，能直接复制就别让人先下载。
@@ -302,18 +305,44 @@ function ShotRow({ series, episode, shot, selected, onSelect, onPatch, generatio
 
     <td className="col-assets">
       <div className="stack-tight">
-        {grid && assets.length > 0 && <div className="row tight asset-mini-grid" aria-label="宫格图">{assets.slice(0, 4).map(asset => <AssetThumb key={asset.id} asset={asset} />)}</div>}
-        {assets.length === 0
+        {grid && plan.attached.length > 0 && <div className="row tight asset-mini-grid" aria-label="宫格图">{plan.attached.slice(0, 4).flatMap(item => { const asset = assetOf(episode, item.assetId); return asset ? [<AssetThumb key={item.assetId} asset={asset} />] : []; })}</div>}
+        {plan.attached.length === 0 && plan.missing.length === 0
           ? <span className="small muted">未挂资产</span>
-          : assets.map(asset => <div key={asset.id} className="asset-chip-row">
-            <AssetThumb asset={asset} />
-            <div className="min-w-0">
-              <div className="row tight"><strong className="truncate small">{asset.name}</strong><span className="tag subtle">{assetKindLabel[asset.kind]}</span></div>
-              <p className="small muted asset-chip-desc">{asset.lock || asset.description || '未填固定描述'}</p>
-            </div>
-            {asset.imageId && <button className="icon-button asset-chip-copy" aria-label={`复制${asset.name}图片`} title="复制图片，可直接粘贴到第三方平台" onClick={() => void copyShotImage(asset)}><Copy size={12} /></button>}
-          </div>)}
-        <button className="dialogue-add" onClick={onActive}><Plus size={12} /> 贴图</button>
+          : <>
+            {plan.attached.map(item => {
+              const asset = assetOf(episode, item.assetId);
+              if (!asset) return null;
+              return <div key={asset.id} className="asset-chip-row">
+                <AssetThumb asset={asset} />
+                <div className="min-w-0">
+                  <div className="row tight">
+                    {/* 序号就是提示词里的「图N」，也是请求里图片的顺序；三处同一个来源。 */}
+                    <span className="tag subtle asset-order" title={`提示词里写作「图${item.order}」`}>图{item.order}</span>
+                    <strong className="truncate small">{asset.name}</strong><span className="tag subtle">{assetKindLabel[asset.kind]}</span>
+                  </div>
+                  <p className="small muted asset-chip-desc">{asset.lock || asset.description || '未填固定描述'}</p>
+                </div>
+                <button className="icon-button asset-chip-copy" aria-label={`复制${asset.name}图片`} title="复制图片，可直接粘贴到第三方平台" onClick={() => void copyShotImage(asset)}><Copy size={12} /></button>
+              </div>;
+            })}
+            {plan.missing.map(item => {
+              const asset = assetOf(episode, item.assetId);
+              if (!asset) return null;
+              return <div key={asset.id} className="asset-chip-row is-missing">
+                <AssetThumb asset={asset} />
+                <div className="min-w-0">
+                  <div className="row tight"><span className="tag warning">未附图</span><strong className="truncate small">{asset.name}</strong></div>
+                  <p className="small muted asset-chip-desc">还没有设定图，本次不会作为附件发送</p>
+                </div>
+              </div>;
+            })}
+          </>}
+        <button className="dialogue-add" onClick={onActive}>{active ? '收起附件' : `附件明细（${plan.attached.length}）`}</button>
+        {active && <div className="attachment-list small">
+          {plan.attached.map(item => <div key={item.assetId}>图{item.order} · {item.name}{item.subject ? ' · 主体' : ''}</div>)}
+          {plan.missing.map(item => <div key={item.assetId} className="muted">未附图 · {item.name}（还没有设定图）</div>)}
+          {plan.attached.length === 0 && <div className="muted">本镜没有附件图，画面完全按文字生成</div>}
+        </div>}
         {blocking && shot.continuity && <details className="blocking-note"><summary>站位 / 连续性</summary><p className="small muted">{shot.continuity}</p></details>}
       </div>
     </td>

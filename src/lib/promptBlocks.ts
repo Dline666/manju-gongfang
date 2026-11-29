@@ -7,6 +7,7 @@ import type {
 } from '../domain/types';
 import { defaultPromptTemplates, speakerName } from '../domain/types';
 import { effectiveSkills } from './skills';
+import { attachmentLine, MAX_ATTACHMENTS, shotAttachments } from './shotAttachments';
 import { styleBlockText } from './promptTemplates';
 import { effectiveStyle, visibleBlocks } from './promptScope';
 
@@ -349,11 +350,12 @@ export function renderData(source: PromptDataSource, ctx: RenderContext): string
     }
     case 'video.references': {
       if (!shot) return '';
-      const lines = shot.references.flatMap((r, i) => {
-        const item = project.assets.find(a => a.id === r.assetId && a.imageId && a.kind !== 'voice');
-        return item ? [`图${i + 1}：${roleNames[r.role]} · ${item.name}`] : [];
-      });
-      return lines.length ? lines.join('\n') : '本镜没有挂载附件。';
+      // 编号必须与请求里真正发出去的图片顺序一致，所以两处都读同一个解析器。
+      const plan = shotAttachments(project.assets, shot);
+      const lines = plan.attached.map(attachmentLine);
+      if (plan.missing.length) lines.push(`（未附图）：${plan.missing.map(item => item.name).join('、')} —— 这些资产还没有设定图，本次不会发送`);
+      if (plan.dropped.length) lines.push(`（超出上限未发送）：${plan.dropped.join('、')} —— 一次最多 ${MAX_ATTACHMENTS} 张`);
+      return lines.length ? lines.join('\n') : '本镜没有挂载附件图，画面将完全按文字生成。';
     }
     case 'video.action': return shot ? `动作：${shot.action}\n运镜：${shot.camera}\n终点：${shot.end}` : '';
     case 'video.dialogue': {
@@ -378,9 +380,7 @@ export function renderData(source: PromptDataSource, ctx: RenderContext): string
     return `参考图：${who}的当前设定图。沿用其中的人物外观、服装、材质与配色，只按上面的主体描述做本资产的改动，其余保持一致。`;
   }
 
-  const roleNames = { reference_image: '参考图', first_frame: '首帧', last_frame: '尾帧' };
-
-function existingAssets(project: Project, kind: 'character' | 'scene' | 'prop'): string {
+  function existingAssets(project: Project, kind: 'character' | 'scene' | 'prop'): string {
   const list = project.assets.filter(asset => asset.kind === kind);
   if (!list.length) return '';
   return list.map(asset => `${kindNames[kind]}「${asset.name}」：${fixedDescription(asset)}`).join('\n');
