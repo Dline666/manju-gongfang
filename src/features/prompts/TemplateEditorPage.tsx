@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, ErrorNote, Field, Fold } from '../../components/Ui';
+import StyleLibrary from './StyleLibrary';
 import { PROMPT_LIMITS, renderPrompt, validatePromptSpec } from '../../lib/promptSpec';
 import { findUnknownVariables } from '../../lib/promptTemplates';
 import { KIND_LABELS, PROMPT_KINDS, builtinBlocksFor, dataSourcesFor, factoryBlockText, findSkill, skillsForKind, type ExtractCategory } from '../../lib/promptBlocks';
@@ -11,10 +12,6 @@ import { overridesOf, type PromptOwner } from '../../lib/promptScope';
 import { setSettings, updateSeries, useStudio } from '../../store/studio';
 import { makeShot, uid, defaultPromptTemplates, type Asset, type Project, type PromptBlockPlan, type PromptKindId, type PromptTemplatePlan, type PromptTemplateSet, type SkillSpec, type StyleSpec } from '../../domain/types';
 import type { Series } from '../../domain/series';
-
-const styleLabels: Record<'medium' | 'line' | 'palette' | 'face' | 'light', string> = {
-  medium: '介质', line: '线条', palette: '配色', face: '面部渲染', light: '光线',
-};
 
 const TEMPLATE_TABS = [
   { id: 'script', title: '剧本', description: '把主题或原文写成一份完整的漫剧剧本。' },
@@ -104,22 +101,23 @@ export default function TemplateEditorPage({ project, initialScope = 'global', i
   const [contract, setContract] = useState<{ instruction: string; schema: unknown } | undefined>();
   const [globalDraft, setGlobalDraft] = useState<PromptTemplateSet>({ templates: {} });
   const [projectDraft, setProjectDraft] = useState<PromptTemplateSet>({ templates: {} });
+  // 取消风格改动时递增：风格库组件靠这个 key 重挂，把选中的卡片一起清掉。
+  const [styleReset, setStyleReset] = useState(0);
 
   const draft = scope === 'global' ? globalDraft : projectDraft;
   const setDraft = scope === 'global' ? setGlobalDraft : setProjectDraft;
 
   // 全局草稿跟着已保存的全局模板走；作品草稿只装这部作品自己管的那几步。
-  useEffect(() => {
+  const reloadDrafts = () => {
     setGlobalDraft({ style: cleanStyle(savedGlobal?.style), templates: cloneTemplates(savedGlobal?.templates), skills: cloneSkills(savedGlobal?.skills), builtinSkills: { ...(savedGlobal?.builtinSkills ?? {}) } });
-  }, [savedGlobal]);
-  useEffect(() => {
     if (!project) { setProjectDraft({ templates: {} }); return; }
     const overrides = overridesOf(project);
     setProjectDraft({
       style: overrides && 'style' in overrides ? cleanStyle(overrides.style) : undefined,
       templates: cloneTemplates(overrides?.templates),
     });
-  }, [project?.id, project?.updatedAt]);
+  };
+  useEffect(reloadDrafts, [savedGlobal, project?.id, project?.updatedAt]);
 
   const subs = SUB_TABS[tab];
   const subId = subs ? (subs.some(item => item.id === sub[tab]) ? sub[tab] : subs[0].id) : '';
@@ -347,6 +345,22 @@ export default function TemplateEditorPage({ project, initialScope = 'global', i
     toast.success('已复制为全局默认模板。');
   };
 
+  /**
+   * 只存风格：这个按钮说的是「保存风格」，就不能顺手把没校验过的模板块也写进去。
+   * 模板块仍用页面底部那个「保存」。
+   */
+  const saveStyle = () => {
+    if (scope === 'global') {
+      setSettings({ ...settings, promptTemplates: { ...(savedGlobal ?? { templates: {} }), style: cleanStyle(draft.style) } });
+      toast.success('风格设定已保存，跟随全局的作品立即生效。');
+      return;
+    }
+    if (!project) return;
+    const own = overridesOf(project) ?? { templates: {} };
+    updateSeries(project.id, { promptConfig: { v: 3, overrides: { ...own, ...(draft.style ? { style: cleanStyle(draft.style) } : {}) } } });
+    toast.success('本作品的风格设定已保存。');
+  };
+
   const save = () => {
     if (blockingIssues.length || overLimit) return;
     if (scope === 'global') {
@@ -375,11 +389,18 @@ export default function TemplateEditorPage({ project, initialScope = 'global', i
       <div className="template-body stack">
         <div className="toolbar"><div className="tabs-row"><button className={mode === 'blocks' ? 'active' : ''} onClick={() => setMode('blocks')}>模板块</button><button className={mode === 'style' ? 'active' : ''} onClick={() => setMode('style')}>风格设定</button><button className={mode === 'skills' ? 'active' : ''} onClick={() => setMode('skills')}>Skill 库</button></div></div>
         {mode === 'style' && <section className="panel stack">
-          <div className="section-title"><h3>风格设定</h3><span className="small muted">风格内容由你填写；提示词里用 {'{{style.medium}}'} 这类变量引用</span></div>
           {scope === 'project' && !ownsStyleSpec && <div className="alert" role="alert">本作品的风格设定正在跟随全局。<Button variant="secondary" size="sm" onClick={makeStyleIndependent}>改为独立编辑</Button></div>}
           {scope === 'project' && ownsStyleSpec && <div className="toolbar"><span className="tag">本作品独立</span><Button variant="ghost" size="sm" onClick={followGlobalStyle}>恢复跟随全局</Button></div>}
-          <div className="grid-2">{(['medium', 'line', 'palette', 'face', 'light'] as const).map(key => <Field key={key} label={styleLabels[key]}><textarea rows={2} disabled={scope === 'project' && !ownsStyleSpec} value={styleValue[key] ?? ''} onChange={event => setDraft(previous => ({ ...previous, style: { ...previous.style, [key]: event.target.value } }))} /></Field>)}</div>
-          <Field label="禁写清单（每行一条）"><textarea rows={3} disabled={scope === 'project' && !ownsStyleSpec} value={(styleValue.forbidden ?? []).join('\n')} onChange={event => setDraft(previous => ({ ...previous, style: { ...previous.style, forbidden: event.target.value.split('\n') } }))} /></Field>
+          <StyleLibrary
+            key={styleReset}
+            value={styleValue}
+            disabled={scope === 'project' && !ownsStyleSpec}
+            onPatch={patch => setDraft(previous => ({ ...previous, style: { ...previous.style, ...patch } }))}
+            onPick={spec => setDraft(previous => ({ ...previous, style: cleanStyle(spec) }))}
+            onSave={saveStyle}
+            onCancel={() => { reloadDrafts(); setStyleReset(previous => previous + 1); toast.info('已丢弃本次未保存的风格改动。'); }}
+            hint="风格内容由你填写；提示词里用 {{style.medium}} 这类变量引用"
+          />
         </section>}
         {mode === 'blocks' && <section className="stack">
           <div className="section-title"><h3>{TEMPLATE_TABS.find(item => item.id === tab)?.title}模板</h3><span className="small muted">{TEMPLATE_TABS.find(item => item.id === tab)?.description}</span></div>
@@ -497,11 +518,12 @@ export default function TemplateEditorPage({ project, initialScope = 'global', i
           {!item.over && blockingIssues.length > 0 && <ErrorNote message={`${blockingIssues.join('；')}。请修正未知变量后再保存。`} />}
         </section>)}
         {mode !== 'skills' && contract && <Fold title="接口固定契约" meta="后端固定 · 不可编辑"><pre>{contract.instruction}</pre><pre>{JSON.stringify(contract.schema, null, 2)}</pre></Fold>}
-        <div className="toolbar sticky-actions">
+        {/* 风格模式有自己的底部操作行（取消 / 保存风格），别在这里再来一个「保存」。 */}
+        {mode !== 'style' && <div className="toolbar sticky-actions">
           <Button onClick={save} disabled={blockingIssues.length > 0 || overLimit || (scope === 'project' && !project)}>保存</Button>
           {scope === 'project' && <Button variant="outline" onClick={promoteToGlobal}>把本作品的模板复制为全局默认</Button>}
           <span className="small muted">{scopeLabel}</span>
-        </div>
+        </div>}
       </div>
     </div>
   </div>;

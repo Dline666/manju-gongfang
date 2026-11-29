@@ -548,3 +548,40 @@ details.alert.fold ul{margin-top:2px}
   .chat-msg-actions{opacity:1}
   .episode-topbar{padding:10px 12px}
 }
+
+/* ── 风格库 ───────────────────────────────────────────────
+   卡片墙三列（窄屏自适应），chip 带实时角标，保存按钮用生成橙。 */
+.style-library{display:flex;flex-direction:column;gap:16px}
+.style-library-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.style-filters{display:flex;flex-direction:column;gap:8px;border:1px solid var(--site-border);border-radius:14px;padding:12px 14px;background:var(--site-raised)}
+.style-filter-row{display:flex;align-items:center;gap:12px;min-width:0;flex-wrap:wrap}
+.style-filter-label{flex:0 0 72px;color:var(--site-muted);font-size:calc(12px * var(--site-type))}
+.style-filter-chips{gap:6px}
+.style-chip{display:inline-flex;align-items:center;gap:6px;background:transparent;border:1px solid var(--site-border);border-radius:999px;padding:4px 11px;color:var(--site-fg);font-size:calc(12px * var(--site-type));line-height:1.6}
+.style-chip:hover{border-color:var(--site-card-hover)}
+.style-chip.is-active{background:var(--site-mark-bg);border-color:var(--site-mine-line);color:var(--site-accent)}
+.style-chip-count{color:var(--site-ink-quiet);font-variant-numeric:tabular-nums}
+.style-chip.is-active .style-chip-count{color:var(--site-accent)}
+.style-search-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.style-search{display:flex;align-items:center;gap:8px;flex:1;min-width:220px;max-width:420px;border:1px solid var(--site-border);border-radius:10px;padding:0 12px;background:#151618;color:var(--site-ink-quiet)}
+.style-search input{border:0;background:transparent;padding:10px 0}
+.style-search input:focus{box-shadow:none;border-color:transparent}
+.style-card-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.style-card{position:relative;display:flex;flex-direction:column;gap:8px;border:1px solid var(--site-border);border-radius:14px;padding:12px;background:var(--site-surface);cursor:pointer;min-width:0}
+.style-card:hover{border-color:var(--site-card-hover)}
+.style-card.is-selected{border-color:var(--site-accent);background:var(--site-mark-bg)}
+.style-card.is-disabled{opacity:.55;cursor:not-allowed}
+.style-card-star{position:absolute;top:8px;right:8px;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border:0;border-radius:8px;background:#00000059;color:var(--site-muted)}
+.style-card-star:hover{color:var(--site-fg)}
+.style-card-star.is-on,.style-card-fav.is-on{color:#e0a94b}
+.style-card-art{aspect-ratio:16/9;border-radius:10px;background:var(--site-raised);display:flex;align-items:center;justify-content:center;color:var(--site-ink-whisper);font-size:calc(26px * var(--site-type));font-weight:600}
+.style-card-name{font-size:calc(14px * var(--site-type));font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.style-card-sub{color:var(--site-muted);font-size:calc(12px * var(--site-type));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.style-card-fav{align-self:flex-start;margin-top:auto}
+.style-card-fav.is-on{border-color:#5a4526}
+.style-card-empty{grid-column:1/-1}
+.style-actions{padding-top:4px}
+.style-save-primary{background:var(--site-generate);border-color:var(--site-generate-line);color:var(--site-generate-ink)}
+.style-save-primary:hover{background:var(--site-generate-hover)}
+@media(max-width:1100px){.style-card-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){.style-card-grid{grid-template-columns:minmax(0,1fr)}.style-filter-label{flex:0 0 auto}.style-filter-row{gap:6px 10px}}
