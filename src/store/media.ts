@@ -15,6 +15,33 @@ export const getVideo = (projectId: string, shotId: string) => videos.get(videoK
 export function releaseVideos(projectId: string) { for (const [key, value] of videos) if (key.startsWith(projectId + ':')) { URL.revokeObjectURL(value.url); videos.delete(key); } listeners.forEach(fn => fn()); }
 export function useVideo(projectId: string, shotId: string) { const [, update] = useState(0); useEffect(() => { const listener = () => update(n => n + 1); listeners.add(listener); return () => { listeners.delete(listener); }; }, []); return getVideo(projectId, shotId); }
 let dbPromise: Promise<IDBDatabase> | undefined;
+// 图片以 Blob 存在 IndexedDB 里，而 IndexedDB 属于「best-effort」存储：
+// 磁盘紧张或浏览器清理站点数据时会被整块回收，localStorage 里的存档却还在。
+// 结果就是「资产还在、图全没了」。persist() 能把这份数据要成持久存储，别再被回收。
+let persisted: boolean | undefined;
+export async function ensurePersistentStorage(): Promise<boolean> {
+  if (persisted !== undefined) return persisted;
+  try {
+    persisted = (await navigator.storage?.persisted?.()) ?? false;
+    if (!persisted && navigator.storage?.persist) persisted = await navigator.storage.persist();
+  } catch { persisted = false; }
+  return persisted;
+}
+export const storagePersisted = () => persisted;
+/** 记录哪些图片 id 在本机已经读不到：界面要据此说「图丢了」，而不是留一个空框。 */
+const missingMedia = new Set<string>();
+export const isMediaMissing = (id?: string) => Boolean(id) && missingMedia.has(id!);
+export const missingMediaCount = () => missingMedia.size;
+// 「丢了」是异步读出来的，外层统计（比如「补齐设定图（缺 N）」）也得跟着重算，
+// 否则按钮会一直显示打开那一刻的旧数字。
+let mediaVersion = 0;
+const mediaListeners = new Set<() => void>();
+function bumpMedia() { mediaVersion++; mediaListeners.forEach(listener => listener()); }
+export function useMediaVersion() {
+  const [, update] = useState(0);
+  useEffect(() => { const listener = () => update(n => n + 1); mediaListeners.add(listener); return () => { mediaListeners.delete(listener); }; }, []);
+  return mediaVersion;
+}
 function openDb() {
   return dbPromise ??= new Promise((resolve, reject) => {
     const request = indexedDB.open('manju-media-v1', 1);
@@ -24,17 +51,29 @@ function openDb() {
 }
 export async function putMedia(blob: Blob, id = crypto.randomUUID()) {
   if (blob.type.startsWith('video/')) throw new Error('视频仅可保存在当前会话。');
+  void ensurePersistentStorage();
   const db = await openDb();
   await new Promise<void>((resolve, reject) => { const tx = db.transaction('media', 'readwrite'); tx.objectStore('media').put(blob, id); tx.oncomplete = () => resolve(); tx.onerror = () => reject(new Error('本地素材保存失败，请检查存储空间。')); tx.onabort = () => reject(new Error('素材保存被中断。')); });
+  missingMedia.delete(id); bumpMedia();
   return id;
 }
 export async function getMedia(id: string): Promise<Blob | undefined> {
-  const db = await openDb(); return new Promise((resolve, reject) => { const req = db.transaction('media').objectStore('media').get(id); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(new Error('素材读取失败。')); });
+  const db = await openDb(); return new Promise((resolve, reject) => { const req = db.transaction('media').objectStore('media').get(id); req.onsuccess = () => { const blob = req.result as Blob | undefined; const wasMissing = missingMedia.has(id); if (blob) missingMedia.delete(id); else missingMedia.add(id); if (wasMissing !== !blob) bumpMedia(); resolve(blob); }; req.onerror = () => reject(new Error('素材读取失败。')); });
 }
 export function useMediaUrl(id?: string) {
-  const [url, setUrl] = useState<string>();
-  useEffect(() => { let active = true; let objectUrl: string | undefined; setUrl(undefined); if (id) getMedia(id).then(blob => { if (active && blob) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl); } }).catch(() => {}); return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); }; }, [id]);
-  return url;
+  const [state, setState] = useState<{ url?: string; missing: boolean }>({ missing: false });
+  useEffect(() => {
+    let active = true; let objectUrl: string | undefined;
+    setState({ url: undefined, missing: false });
+    if (!id) return () => { /* 没有 id 就没有东西要读 */ };
+    getMedia(id).then(blob => {
+      if (!active) return;
+      if (blob) { objectUrl = URL.createObjectURL(blob); setState({ url: objectUrl, missing: false }); }
+      else setState({ url: undefined, missing: true });
+    }).catch(() => { if (active) setState({ url: undefined, missing: true }); });
+    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [id]);
+  return state;
 }
 export async function mediaDuration(blob: Blob, kind: 'video' | 'audio' = 'video'): Promise<number> {
   const url = URL.createObjectURL(blob);

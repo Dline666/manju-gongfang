@@ -152,10 +152,10 @@ export default function SeriesPage({ series, navigate }: { series: Series; navig
 }
 
 function AssetRow({ asset }: { asset: { id: string; kind: AssetKind; name: string; description: string; imageId?: string; episodes: Set<number>; shots: Set<number> } }) {
-  const url = useMediaUrl(asset.imageId);
+  const { url, missing } = useMediaUrl(asset.imageId);
   const Icon = asset.kind === 'character' ? Shapes : asset.kind === 'scene' ? Film : asset.kind === 'voice' ? Mic : Shapes;
   return <article className="asset-card">
-    <div className="asset-thumb compact-media-thumbnail">{url ? <img src={url} alt={`${asset.name} 设定图`} /> : <Icon size={22} strokeWidth={1.3} />}</div>
+    <div className={`asset-thumb compact-media-thumbnail${missing ? ' is-missing' : ''}`} title={missing ? '本机没有这张图了：浏览器清理过本地存储' : undefined}>{url ? <img src={url} alt={`${asset.name} 设定图`} /> : <Icon size={22} strokeWidth={1.3} />}</div>
     <div className="min-w-0 grow">
       <div className="row between gap-2 asset-card-head"><strong className="truncate">{asset.name}</strong><span className="tag subtle">{assetKindLabels[asset.kind]}</span></div>
       <p className="small muted asset-desc">{asset.description || '还没有固定描述，生成前需要补上。'}</p>

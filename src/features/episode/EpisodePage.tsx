@@ -9,7 +9,7 @@ import { speakerName, uid } from '../../domain/types';
 import { episodeLabel, type Episode, type Series } from '../../domain/series';
 import { updateEpisode, updateSeries, useStudio } from '../../store/studio';
 import { finishJob, startJob, updateJob } from '../../store/jobs';
-import { getMedia, useMediaUrl, useVideo } from '../../store/media';
+import { getMedia, isMediaMissing, useMediaUrl, useMediaVersion, useVideo } from '../../store/media';
 import { modelOptions } from '../../lib/models';
 import { endpointById, modelFor } from '../../lib/endpoints';
 import { fixedDescription } from '../../lib/promptBlocks';
@@ -391,24 +391,29 @@ function replaceVisual(shot: Shot, onPatch: (id: string, patch: Partial<Shot>) =
 }
 
 function AssetThumb({ asset }: { asset: Asset }) {
-  const url = useMediaUrl(asset.imageId);
-  return <span className="asset-thumb-mini">{url ? <img src={url} alt={`${asset.name} 设定图`} /> : <span className="muted">{asset.name.slice(0, 1)}</span>}</span>;
+  const { url, missing } = useMediaUrl(asset.imageId);
+  return <span className="asset-thumb-mini">{url ? <img src={url} alt={`${asset.name} 设定图`} /> : <span className={missing ? 'thumb-missing' : 'muted'} title={missing ? '本机没有这张图了：浏览器清理过本地存储' : undefined}>{missing ? '图丢失' : asset.name.slice(0, 1)}</span>}</span>;
 }
 
 /** 资产详情里的大图：没有设定图时给一块占位，别让左侧空成白洞。 */
 function AssetImage({ asset }: { asset: Asset }) {
-  const url = useMediaUrl(asset.imageId);
-  return url
-    ? <img className="asset-detail-image" src={url} alt={`${asset.name} 设定图`} />
-    : <div className="asset-detail-empty"><ImageIcon size={22} /><span className="small muted">还没有设定图</span></div>;
+  const { url, missing } = useMediaUrl(asset.imageId);
+  if (url) return <img className="asset-detail-image" src={url} alt={`${asset.name} 设定图`} />;
+  // 有 id 却读不到，和「从来没生成过」是两件事：前者浏览器清过存储，得重新生成。
+  return <div className="asset-detail-empty">
+    <ImageIcon size={22} />
+    <span className="small muted">{missing ? '这张图在本机丢失了' : '还没有设定图'}</span>
+    {missing && <span className="small muted">浏览器清理过本地存储。点「补齐设定图」或「生成设定图」重做一张。</span>}
+  </div>;
 }
 
 /** 表格里的竖版缩略图：64×76 的格子，没有图时给首字占位。 */
 function AssetTableThumb({ asset }: { asset: Asset }) {
-  const url = useMediaUrl(asset.imageId);
-  return url
-    ? <img className="compact-media-image" src={url} alt={`${asset.name} 设定图`} />
-    : <span className="asset-thumb-empty"><ImageIcon size={16} /><span>{asset.name.slice(0, 1)}</span></span>;
+  const { url, missing } = useMediaUrl(asset.imageId);
+  if (url) return <img className="compact-media-image" src={url} alt={`${asset.name} 设定图`} />;
+  return <span className={`asset-thumb-empty${missing ? ' is-missing' : ''}`} title={missing ? '本机没有这张图了：浏览器清理过本地存储' : undefined}>
+    <ImageIcon size={16} /><span>{missing ? '丢失' : asset.name.slice(0, 1)}</span>
+  </span>;
 }
 
 /**
@@ -416,10 +421,11 @@ function AssetTableThumb({ asset }: { asset: Asset }) {
  * 挂载后显示来源资产当前的设定图；生成时会把它作为图生图参考发送。
  */
 function AssetReference({ asset, source, onMount, onClear }: { asset: Asset; source?: Asset; onMount: (sourceId: string) => void; onClear: () => void }) {
-  const url = useMediaUrl(source?.imageId);
+  const { url, missing: sourceImageMissing } = useMediaUrl(source?.imageId);
   const [over, setOver] = useState(false);
   const hasReference = !!source || (asset.referenceAssetId !== undefined && asset.referenceAssetId !== '');
-  const missing = hasReference && (!source || !source.imageId);
+  // 来源资产有 id 但本机读不到图，和「来源被删了」一样都是挂不上——不能显示成挂好了。
+  const missing = hasReference && (!source || !source.imageId || sourceImageMissing);
   const accepts = (event: DragEvent<HTMLDivElement>) => event.dataTransfer.types.includes(ASSET_DRAG_TYPE);
   return <div
     className={`asset-reference-drop ${url ? 'has-image' : 'is-empty'}${over ? ' is-over' : ''}`}
@@ -494,7 +500,10 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
   useEffect(() => { setFocusedId(undefined); setBatchConfirming(false); }, [kind, open]);
   const toggleDesc = (id: string) => setOpenDesc(previous => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const assets = episode.assets.filter(asset => asset.kind !== 'voice' && asset.kind === kind);
-  const missingImages = assets.filter(asset => !asset.imageId).length;
+  // 图片是否丢失是异步读出来的，这里订阅一次，好让「缺 N」在读完图后重算。
+  useMediaVersion();
+  // 「缺图」包括「有 id 但本机丢了文件」：浏览器清过存储后就是这种状态。
+  const missingImages = assets.filter(asset => !asset.imageId || isMediaMissing(asset.imageId)).length;
   // 资产图最常见的用途是拿去第三方平台图生视频：能直接粘贴就别让人先下载再选文件。
   const copyAssetImage = async (asset: Asset) => {
     if (!asset.imageId) { toast.error(`「${asset.name}」还没有设定图。`); return; }
@@ -670,7 +679,7 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
   </Modal>
     {/* 确认框自己是一个弹窗，必须与资产弹窗平级，不能嵌进去。 */}
     <AssetBatchConfirm open={batchConfirming} onClose={() => setBatchConfirming(false)} assets={assets} settings={settings}
-      onStart={() => void generation.generateAssetImages(assets.map(asset => asset.id))} />
+      onStart={ids => void generation.generateAssetImages(ids)} />
   </>;
 }
 
@@ -710,23 +719,44 @@ function MoreDialog({ open, onClose, navigate, episode }: { open: boolean; onClo
 
 /** 批量补齐设定图前的确认：说清几张、花谁的钱、哪些会被跳过。 */
 function AssetBatchConfirm({ open, onClose, assets, settings, onStart }: {
-  open: boolean; onClose: () => void; assets: Asset[]; settings: Settings; onStart: () => void;
+  open: boolean; onClose: () => void; assets: Asset[]; settings: Settings; onStart: (ids: string[]) => void;
 }) {
-  const targets = assets.filter(asset => !asset.imageId);
+  // 「缺图」不能只看 imageId：浏览器清过本地存储后 id 还在、文件没了。
+  // 打开时实际读一遍，否则按钮会对着空框说「都已经有图了」。
+  const [scan, setScan] = useState<{ targets: Asset[]; skipping: number } | null>(null);
+  useEffect(() => {
+    if (!open) { setScan(null); return; }
+    let active = true;
+    void (async () => {
+      const targets: Asset[] = [];
+      for (const asset of assets) {
+        if (!asset.imageId) { targets.push(asset); continue; }
+        if (!(await getMedia(asset.imageId))) targets.push(asset);
+      }
+      if (!active) return;
+      setScan({ targets, skipping: targets.filter(asset => !asset.lock.trim() && !asset.description.trim()).length });
+    })();
+    return () => { active = false; };
+  }, [open, assets]);
+  const targets = scan?.targets ?? [];
   const ready = targets.filter(asset => asset.lock.trim() || asset.description.trim());
-  const skipped = targets.length - ready.length;
+  const skipped = scan?.skipping ?? 0;
   const endpoint = endpointById(settings, settings.imageProvider);
   const model = modelFor(settings, settings.imageProvider, 'image');
   return <Modal open={open} onClose={onClose} title="确认补齐设定图" description="确认后才会调用付费接口。一张一张来，可以随时在任务托盘里停下。">
     <div className="stack">
-      <p className="small">将生成 <strong>{ready.length}</strong> 张设定图，使用 {endpoint?.name ?? settings.imageProvider} · {model || '未选择模型'}。</p>
-      {skipped > 0 && <p className="small muted">另有 {skipped} 个资产还没写固定描述，这次会跳过——先补描述再生成，否则出的图和后续镜头对不上。</p>}
-      <p className="small muted">已经有设定图的资产不会被重做，不会重复扣费。参考图会跟着各自的挂载一起发送。</p>
-      <ul className="small muted batch-list">{ready.slice(0, 6).map(asset => <li key={asset.id}>{asset.name}</li>)}</ul>
-      {ready.length > 6 && <p className="small muted">其余 {ready.length - 6} 个按各自描述生成。</p>}
+      {!scan ? <p className="small muted">正在核对哪些资产真的缺图…</p> : <>
+        <p className="small">将生成 <strong>{ready.length}</strong> 张设定图，使用 {endpoint?.name ?? settings.imageProvider} · {model || '未选择模型'}。</p>
+        {skipped > 0 && <p className="small muted">另有 {skipped} 个资产还没写固定描述，这次会跳过——先补描述再生成，否则出的图和后续镜头对不上。</p>}
+        <p className="small muted">已经有图的资产不会被重做；本机丢失的图会重新生成。</p>
+        <ul className="small muted batch-list">{ready.slice(0, 6).map(asset => <li key={asset.id}>{asset.name}</li>)}</ul>
+        {ready.length > 6 && <p className="small muted">其余 {ready.length - 6} 个按各自描述生成。</p>}
+      </>}
       <div className="row end">
         <Button variant="secondary" onClick={onClose}>取消</Button>
-        <Button disabled={!ready.length} onClick={() => { onClose(); onStart(); }}>确认并开始生成</Button>
+        {/* 传全部缺图的 id（而不是只传有描述的）：跳过几个要在跑完的汇总里说清，
+            外层替它过滤掉的话，用户就永远不知道有几个被跳过了。 */}
+        <Button disabled={!ready.length} onClick={() => { onClose(); onStart(targets.map(asset => asset.id)); }}>确认并开始生成</Button>
       </div>
     </div>
   </Modal>;

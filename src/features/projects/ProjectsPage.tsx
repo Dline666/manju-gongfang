@@ -97,7 +97,7 @@ export default function ProjectsPage({ navigate }: { navigate: (route: string) =
 }
 
 function SeriesCard({ series, onOpen, onDelete }: { series: Series; onOpen: () => void; onDelete: () => void }) {
-  const cover = useMediaUrl(series.episodes.flatMap(episode => episode.assets).find(asset => asset.imageId)?.imageId);
+  const { url: cover } = useMediaUrl(series.episodes.flatMap(episode => episode.assets).find(asset => asset.imageId)?.imageId);
   const shots = series.episodes.reduce((total, episode) => total + episode.shots.length, 0);
   const seconds = series.episodes.reduce((total, episode) => total + episodeDuration(episode), 0);
   const generated = series.episodes.filter(episode => episodeStatus(episode) === 'generated').length;

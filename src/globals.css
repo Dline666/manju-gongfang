@@ -468,6 +468,10 @@ details.alert.fold ul{margin-top:2px}
 .asset-table.assets-dialog-table th:nth-child(6){width:88px}
 .asset-table.assets-dialog-table th:nth-child(7){width:96px}
 .asset-table-thumb .asset-thumb-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;height:100%;background:#121416;font-size:12px;color:var(--site-ink-whisper)}
+/* 「图在本机丢了」和「还没生成过」必须看得出区别：前者要重做，后者要新做。 */
+.asset-table-thumb .asset-thumb-empty.is-missing{color:var(--site-generate);border:1px dashed var(--site-generate-line);background:var(--site-raised)}
+.asset-thumb-mini .thumb-missing{font-size:10px;color:var(--site-generate);line-height:1.2;text-align:center}
+.compact-media-thumbnail.is-missing{color:var(--site-generate);border:1px dashed var(--site-generate-line);background:var(--site-raised)}
 /* 形态行的名称列跟着缩进，否则看不出它属于上一行。 */
 .assets-dialog-table .asset-row.is-form .asset-name-cell{padding-left:18px}
 /* 详情大图按 9:16 画幅留位，图和占位都撑满，避免左右两栏高矮跳。 */

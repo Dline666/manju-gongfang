@@ -394,9 +394,16 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
   async function generateAssetImages(assetIds: string[]) {
     const live = getStudio().series.find(item => item.id === seriesId)?.episodes.find(item => item.id === episodeId);
     if (!live) { toast.error('本集内容已不存在。'); return; }
-    const targets = assetIds
+    const candidates = assetIds
       .map(id => live.assets.find(asset => asset.id === id))
-      .filter((asset): asset is Asset => Boolean(asset && !asset.imageId));
+      .filter((asset): asset is Asset => Boolean(asset));
+    // 有 imageId 不等于图还在：浏览器回收本地存储后 id 仍在、文件没了。
+    // 这种也要重做，否则按钮会对着一堆空框说「都已经有设定图了」。
+    const targets: Asset[] = [];
+    for (const asset of candidates) {
+      if (!asset.imageId) { targets.push(asset); continue; }
+      if (!(await getMedia(asset.imageId))) targets.push(asset);
+    }
     if (!targets.length) { toast.error('这批资产都已经有设定图了，不需要再生成。'); return; }
     const ready = targets.filter(asset => asset.lock.trim() || asset.description.trim());
     const skipped = targets.filter(asset => !asset.lock.trim() && !asset.description.trim());
