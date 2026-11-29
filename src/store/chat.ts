@@ -143,30 +143,39 @@ export function appendMessage(id: string, message: Omit<ChatMessage, 'id' | 'cre
 /**
  * 流式过程中的半截正文：只活在内存里，不写 localStorage。
  * 逐字落盘会每一帧序列化整份会话，而且在生成中途刷新会留下半句话。
+ *
+ * 按会话分开存：两三个会话同时跑是正常用法，共用一个槽位会让后开始的那条
+ * 直接把前一条的字覆盖掉，而且切换会话时看到的是别人的正文。
  */
-let draft: { sessionId: string; messageId: string; text: string } | null = null;
+const drafts = new Map<string, { messageId: string; text: string }>();
 const draftListeners = new Set<() => void>();
-export function getDraft() { return draft; }
-export function subscribeDraft(listener: () => void) {
+function emitDrafts() { draftListeners.forEach(listener => listener()); }
+export function subscribeDrafts(listener: () => void) {
   draftListeners.add(listener);
   return () => { draftListeners.delete(listener); };
 }
-export function useDraft() {
-  return useSyncExternalStore(subscribeDraft, getDraft, getDraft);
+/** 某个会话当前正在流的那条消息；没有就返回 null。 */
+export function draftFor(sessionId: string | null | undefined) {
+  return (sessionId && drafts.get(sessionId)) || null;
+}
+export function useDraft(sessionId: string | null | undefined) {
+  return useSyncExternalStore(
+    subscribeDrafts,
+    () => draftFor(sessionId),
+    () => draftFor(sessionId),
+  );
 }
 export function setDraft(sessionId: string, messageId: string, text: string) {
-  draft = { sessionId, messageId, text };
-  draftListeners.forEach(listener => listener());
+  drafts.set(sessionId, { messageId, text });
+  emitDrafts();
 }
-export function clearDraft() {
-  if (!draft) return;
-  draft = null;
-  draftListeners.forEach(listener => listener());
+export function clearDraft(sessionId: string) {
+  if (drafts.delete(sessionId)) emitDrafts();
 }
 /** 流结束：把最终正文一次性写进会话并清掉草稿。 */
 export function commitDraft(sessionId: string, messageId: string, text: string, error = false) {
-  draft = null;
-  draftListeners.forEach(listener => listener());
+  drafts.delete(sessionId);
+  emitDrafts();
   updateMessage(sessionId, messageId, error ? { text, error: true } : { text });
 }
 

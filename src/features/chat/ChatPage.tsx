@@ -3,7 +3,7 @@ import { ArrowUpRight, Check, Copy, FileJson, MessageSquarePlus, MessagesSquare,
 import { toast } from 'sonner';
 import type { SkillId } from '../../domain/types';
 import { useStudio } from '../../store/studio';
-import { appendMessage, clearDraft, commitDraft, createSession, deleteSession, ensureSession, getDraft, openSession, removeMessage, setDraft as setStreamDraft, setSessionSkill, useChat, useDraft, type ChatMessage, type ChatSession } from '../../store/chat';
+import { appendMessage, clearDraft, commitDraft, createSession, deleteSession, draftFor, ensureSession, getChat, openSession, removeMessage, setDraft as setStreamDraft, setSessionSkill, useChat, useDraft, type ChatMessage, type ChatSession } from '../../store/chat';
 import { chatSkillBlock, chatSkills } from '../../lib/skills';
 import { ApiError, callApiStream, credentials, errorMessage } from '../../lib/api';
 import { Button, Empty, ErrorNote, copyText } from '../../components/Ui';
@@ -46,14 +46,16 @@ export default function ChatPage({ navigate }: { navigate: (route: string) => vo
   const studio = useStudio();
   const session = chat.sessions.find(item => item.id === chat.activeId) ?? ensureSession();
   const [draft, setDraft] = useState('');
-  // 只在草稿属于当前会话时渲染，切到别的会话不会看到别人的半截回答。
-  const pending = useDraft();
-  const streaming = pending && pending.sessionId === session.id ? pending : undefined;
-  const [busy, setBusy] = useState(false);
+  // 只认当前会话自己的流：别的会话在跑，不该把进度画到这里，也不该锁住这里的输入。
+  const streaming = useDraft(session.id) ?? undefined;
+  /** 正在生成的会话集合：一个会话在跑，只锁它自己。 */
+  const [sending, setSending] = useState<string[]>([]);
+  const busy = sending.includes(session.id);
   const [failure, setFailure] = useState<{ message: string; hint?: string }>();
   const [importing, setImporting] = useState<{ text: string; sessionId: string }>();
   const [saving, setSaving] = useState<ChatMessage>();
-  const controller = useRef<AbortController | undefined>(undefined);
+  /** 每个会话各自一个取消器：停止按钮只能停当前这条，不能把别人的也掐了。 */
+  const controllers = useRef(new Map<string, AbortController>());
   const bottom = useRef<HTMLDivElement>(null);
 
   const skill = session.skill;
@@ -61,7 +63,8 @@ export default function ChatPage({ navigate }: { navigate: (route: string) => vo
   const series = studio.series;
 
   useEffect(() => { bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [session.messages.length, busy]);
-  useEffect(() => () => controller.current?.abort(), []);
+  // 离开聊天室时把还挂着的几条流一起掐掉：它们没有别的机会被取消。
+  useEffect(() => () => { controllers.current.forEach(control => control.abort()); controllers.current.clear(); }, []);
 
   const overrides = studio.settings.promptTemplates?.builtinSkills;
   const disabled = studio.settings.promptTemplates?.disabledBuiltinSkills;
@@ -69,13 +72,16 @@ export default function ChatPage({ navigate }: { navigate: (route: string) => vo
   /** 发送：把选中的 Skill 全文当锁定块拼在最前面，再拼会话里最近几轮上下文。 */
   async function send(text: string) {
     const body = text.trim();
-    if (!body || busy) return;
-    setFailure(undefined);
     const target = session;
+    // 只在「这个会话自己已经在跑」时不发；别的会话在跑不关这边的事。
+    if (!body || sending.includes(target.id)) return;
+    // 当前会话的输入框只在这一条跑完前锁住；切到别的会话照常能打能发。
+    setFailure(undefined);
     appendMessage(target.id, { role: 'user', text: body, ...(skill ? { skill } : {}) });
     setDraft('');
     // 发失败就把原文放回输入框：这段可能是几百字的设定，丢了要重写一遍。
-    const restore = () => setDraft(current => current.trim() ? current : body);
+    // 但如果用户已经切到别的会话，就别把内容塞进别人的输入框。
+    const restore = () => { if (getChat().activeId === target.id) setDraft(current => current.trim() ? current : body); };
     // 上下文只取最近 6 条，避免长会话把提示词撑爆；本轮用户消息已经在 messages 里，跳过最后一条。
     const history = target.messages.slice(-6).map(message => `${message.role === 'user' ? '用户' : '助手'}：${message.text.slice(0, 4000)}`).join('\n\n');
     const block = chatSkillBlock(skill, overrides, disabled);
@@ -88,10 +94,10 @@ export default function ChatPage({ navigate }: { navigate: (route: string) => vo
       restore();
       return;
     }
-    setBusy(true);
+    setSending(previous => [...previous, target.id]);
     const jobId = startJob({ kind: 'script', label: activeSkill ? `${activeSkill.name} · 生成中` : '聊天生成中' });
     const control = new AbortController();
-    controller.current = control;
+    controllers.current.set(target.id, control);
     try {
       const auth = credentials(provider, 'script');
       if (jobId) updateJob(jobId, { detail: `模型 ${modelFor(studio.settings, provider, 'script')} 正在生成` });
@@ -109,17 +115,18 @@ export default function ChatPage({ navigate }: { navigate: (route: string) => vo
     } catch (caught) {
       const error = caught instanceof ApiError ? caught : new ApiError('internal_error', 0, undefined, errorMessage(caught));
       const message = errorMessage(error);
-      setFailure({ message, hint: error.hint });
+      // 失败提示只报给当时正在看的那个会话，别人的失败不该突然跳到你眼前。
+      if (getChat().activeId === target.id) setFailure({ message, hint: error.hint });
       // 已经流出来的半截内容比错误信息有用，留下它并在后面说明没写完。
-      const partial = getDraft()?.text ?? '';
+      const partial = draftFor(target.id)?.text ?? '';
       if (partial.trim()) appendMessage(target.id, { role: 'assistant', text: `${partial.trim()}\n\n（输出中断：${message}）`, error: true, ...(skill ? { skill } : {}) });
       else appendMessage(target.id, { role: 'assistant', text: `这次生成没有完成：${message}`, error: true, ...(skill ? { skill } : {}) });
-      clearDraft();
+      clearDraft(target.id);
       restore();
       finishJob(jobId, control.signal.aborted ? 'canceled' : 'failed', error.code);
     } finally {
-      if (controller.current === control) controller.current = undefined;
-      setBusy(false);
+      controllers.current.delete(target.id);
+      setSending(previous => previous.filter(id => id !== target.id));
     }
   }
 
@@ -195,7 +202,7 @@ export default function ChatPage({ navigate }: { navigate: (route: string) => vo
           <div className="chat-composer-bottom">
             <span className="small muted">Ctrl / ⌘ + Enter 发送</span>
             <div className="row tight">
-              {busy && <Button variant="outline" size="sm" onClick={() => { controller.current?.abort(); }}>停止等待</Button>}
+              {busy && <Button variant="outline" size="sm" onClick={() => { controllers.current.get(session.id)?.abort(); }}>停止等待</Button>}
               <Button type="submit" disabled={busy || !draft.trim()}><Send size={15} /> 发送</Button>
             </div>
           </div>
