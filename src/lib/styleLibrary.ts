@@ -2,6 +2,7 @@
 // 内置风格是常量，收藏和自建风格才落在 localStorage：
 // 用户改了哪一条，改的是自己那份，出厂那份不会被写脏。
 import { BUILTIN_STYLES, STYLE_ERAS, STYLE_FORMS, STYLE_GENRES, type LibraryStyle } from './builtinStyles';
+import type { StyleSpec } from '../domain/types';
 
 const KEY = 'manju-style-library-v1';
 const FORMAT = 1;
@@ -29,6 +30,25 @@ export function saveLibrary(next: StoredLibrary) {
 export function allStyles(stored: StoredLibrary): LibraryStyle[] {
   const seen = new Set(BUILTIN_STYLES.map(style => style.id));
   return [...BUILTIN_STYLES, ...stored.custom.filter(style => !seen.has(style.id))];
+}
+
+/** 存之前把空字段摘掉：存档里留一堆空字符串，下次读出来会当成「写过了」。 */
+export function normalizeStyle(spec: StyleSpec): StyleSpec {
+  const next: StyleSpec = {};
+  for (const field of FIELDS) {
+    const value = spec[field]?.trim();
+    if (value) next[field] = value;
+  }
+  const forbidden = (spec.forbidden ?? []).map(line => line.trim()).filter(Boolean);
+  if (forbidden.length) next.forbidden = forbidden;
+  return next;
+}
+
+/** 一句话概述：进「风格：」那一行，让旧提示词块也能跟着卡片走。 */
+export function styleSummary(style: { name: string; subtitle?: string }): string {
+  const name = style.name.trim();
+  const subtitle = (style.subtitle ?? '').trim();
+  return subtitle ? `${name}，${subtitle}` : name;
 }
 
 function isLibraryStyle(value: unknown): value is LibraryStyle {

@@ -537,3 +537,14 @@ test('镜数与时长相关的字段能通过存档 schema', () => {
   assert.equal(saved.settings.promptTemplates!.templates!.script!.blocks![0].enabled, false);
   assert.equal(saved.settings.promptTemplates!.templates!.script!.blocks![0].note, '新增');
 });
+
+test('没有一句话风格时，镜头开头不留光秃秃的「风格：」', () => {
+  const project = { ...makeProject(), style: '' };
+  const text = videoPrompt(project, project.shots[0]);
+  assert.ok(!/风格：\s*(\n|$)/.test(text), '空风格不能留下一行没人接的「风格：」');
+  // 结构化风格走的是【风格块】，和「风格：」是两个来源，互不冒充。
+  const withBlock = { ...makeProject({ v: 3, overrides: { templates: {}, style: { medium: '35mm 胶片颗粒' } } }), style: '电影写实风，克制配色' };
+  const styled = videoPrompt(withBlock, withBlock.shots[0]);
+  assert.ok(styled.includes('风格：电影写实风，克制配色'), '一句话概述要进「风格：」那一行');
+  assert.ok(styled.includes('【风格块】') && styled.includes('介质：35mm 胶片颗粒'), '五个字段要进【风格块】');
+});

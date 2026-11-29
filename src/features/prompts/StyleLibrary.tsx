@@ -22,7 +22,7 @@ type Row = 'form' | 'genre' | 'era' | 'other';
  *    写死总数时，选了「真人」还显示「2D动漫 3」，点进去却是空的。
  * 3. 收藏与自建只写 localStorage，内置风格是常量：出厂那份永远干净。
  */
-export default function StyleLibrary({ value, disabled, onPatch, onPick, onSave, onCancel, hint }: {
+export default function StyleLibrary({ value, disabled, onPatch, onPick, onSave, onCancel, hint, title = '风格设定', compact = false, saveLabel = '保存风格' }: {
   value: StyleSpec;
   disabled: boolean;
   onPatch: (patch: StyleSpec) => void;
@@ -30,6 +30,10 @@ export default function StyleLibrary({ value, disabled, onPatch, onPick, onSave,
   onSave: () => void;
   onCancel: () => void;
   hint?: string;
+  title?: string;
+  /** 弹窗里用：卡片墙两列、字段区可折叠，免得把固定尺寸的窗子撑开。 */
+  compact?: boolean;
+  saveLabel?: string;
 }) {
   const [stored, setStored] = useState<StoredLibrary>(() => loadLibrary());
   const [favoriteOnly, setFavoriteOnly] = useState(false);
@@ -145,7 +149,7 @@ export default function StyleLibrary({ value, disabled, onPatch, onPick, onSave,
 
   return <div className="style-library">
     <div className="style-library-head">
-      <h3>风格设定</h3>
+      {title ? <h3>{title}</h3> : <span />}
       <div className="row">
         <input ref={fileRef} type="file" accept="application/json,.json" hidden aria-label="导入风格文件"
           onChange={event => { const picked = event.target.files?.[0]; event.target.value = ''; if (picked) void readImport(picked); }} />
@@ -178,7 +182,7 @@ export default function StyleLibrary({ value, disabled, onPatch, onPick, onSave,
       <span className="small muted">显示 {visible.length} / {styles.length} 项</span>
     </div>
 
-    <div className="style-card-grid" role="list" aria-label="风格卡片">
+    <div className={`style-card-grid${compact ? ' is-compact' : ''}`} role="list" aria-label="风格卡片">
       {visible.map(style => {
         const favorited = favorites.has(style.id);
         return <article key={style.id} role="listitem" aria-selected={selectedId === style.id}
@@ -214,7 +218,7 @@ export default function StyleLibrary({ value, disabled, onPatch, onPick, onSave,
 
     <div className="row end style-actions">
       <Button variant="secondary" onClick={onCancel}>取消</Button>
-      <Button className="style-save-primary" onClick={onSave} disabled={disabled}>保存风格</Button>
+      <Button className="style-save-primary" onClick={onSave} disabled={disabled}>{saveLabel}</Button>
     </div>
 
     <Modal open={creating} onClose={() => setCreating(false)} title="新增风格" description="用当前表单里的五个字段建一条自定义风格；名字必填，建好会进「我的收藏」。">

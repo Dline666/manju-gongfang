@@ -344,7 +344,10 @@ export function renderData(source: PromptDataSource, ctx: RenderContext): string
     case 'image.reference': return ctx.reference ? referenceText(ctx.reference) : '';
     case 'image.style': return styleBlockText(effectiveStyle(project, ctx.global));
     case 'image.skills': return selectedSkills(project, ['image'], ctx.global?.builtinSkills);
-    case 'video.heading': return shot ? `第${shot.number}镜，${shot.duration}秒。\n风格：${project.style}` : '';
+    // 没有一句话风格时不要留下光秃秃的「风格：」——那会让模型以为后面该有内容。
+    case 'video.heading': return shot
+      ? [`第${shot.number}镜，${shot.duration}秒。`, project.style.trim() ? `风格：${project.style.trim()}` : ''].filter(Boolean).join('\n')
+      : '';
     case 'video.visual': {
       if (!shot) return '';
       const lines = [shot.visual.trim() ? `画面：${shot.visual.trim()}` : '', shot.start.trim() ? `开场：${shot.start.trim()}` : ''];

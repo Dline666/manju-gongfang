@@ -75,3 +75,24 @@ export function effectiveTemplateSet(project: PromptOwner, global?: PromptTempla
     templates: { ...(global?.templates ?? {}), ...(overrides?.templates ?? {}) },
   };
 }
+
+/**
+ * 分镜页拿到的是「集」，但模板覆盖与风格是「系列」级设置。
+ * 集上没有覆盖时不能就这么空着——否则在系列里设的风格和模板，到这一页等于没设，
+ * 用户在设置里改完回头看不见任何变化。
+ * 集自己的覆盖仍然优先（将来若开放集级覆盖，这条语义不用改）。
+ */
+export function withSeriesSetup<T extends PromptOwner & { style: string }>(episode: T, series: PromptOwner & { style?: string }): T {
+  const shared = overridesOf(series);
+  const own = overridesOf(episode);
+  const oneLine = (series.style ?? '').trim();
+  if (!shared && !oneLine) return episode;
+  const overrides: PromptTemplateSet = {
+    ...(shared?.templates || own?.templates ? { templates: { ...(shared?.templates ?? {}), ...(own?.templates ?? {}) } } : {}),
+    // 风格整块替换，不做字段级合并：半套系列风格混半套全局字段，出来的画风两边都不像。
+    ...(own && 'style' in own ? { style: own.style } : shared && 'style' in shared ? { style: shared.style } : {}),
+    ...(shared?.skills ? { skills: shared.skills } : {}),
+    ...(shared?.builtinSkills ? { builtinSkills: shared.builtinSkills } : {}),
+  };
+  return { ...episode, style: oneLine || episode.style, promptConfig: { v: 3, overrides } };
+}

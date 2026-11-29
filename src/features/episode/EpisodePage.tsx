@@ -7,17 +7,19 @@ import { toast } from 'sonner';
 import type { Asset, Settings, Shot } from '../../domain/types';
 import { speakerName, uid } from '../../domain/types';
 import { episodeLabel, type Episode, type Series } from '../../domain/series';
-import { deleteAsset, getStudio, restoreAssetDeletion, updateEpisode, updateSeries, useStudio } from '../../store/studio';
+import { deleteAsset, getStudio, restoreAssetDeletion, updateEpisode, useStudio } from '../../store/studio';
 import { finishJob, startJob, updateJob } from '../../store/jobs';
 import { getMedia, isMediaMissing, scheduleRemoveMedia, useMediaUrl, useMediaVersion, useVideo } from '../../store/media';
 import { modelOptions } from '../../lib/models';
 import { endpointById, modelFor } from '../../lib/endpoints';
 import { fixedDescription } from '../../lib/promptBlocks';
 import { imagePrompt } from '../../lib/prompts';
+import { withSeriesSetup } from '../../lib/promptScope';
 import { shotAttachments } from '../../lib/shotAttachments';
 import { validateProject } from '../../domain/validation';
 import { Button, Field, Modal, StatusChip, copyImage, copyText, downloadBlob } from '../../components/Ui';
 import StoryboardImportDialog from './StoryboardImportDialog';
+import StyleSetupDialog from './StyleSetupDialog';
 import { groupAssets, referenceAssetFor, splitFormName } from './assetForms';
 import { taskLabels, useEpisodeGeneration } from './generation';
 
@@ -138,7 +140,7 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
 
     <StoryboardImportDialog open={importing} onClose={() => setImporting(false)} onImported={() => setImporting(false)} />
     <DialogueDialog open={showDialogue} episode={episode} onClose={() => setShowDialogue(false)} />
-    <StyleDialog open={styleOpen} series={series} onClose={() => setStyleOpen(false)} />
+    <StyleSetupDialog open={styleOpen} series={series} onClose={() => setStyleOpen(false)} />
     <PromptSettingsDialog open={promptOpen} onClose={() => setPromptOpen(false)} navigate={navigate} />
     <AssetsDialog open={assetsOpen} episode={episode} initialKind={assetKind} generation={generation} navigate={navigate} series={series} onClose={() => setAssetsOpen(false)} onPatch={patchAsset} onAdd={addAsset} />
     <ModelsDialog open={modelsOpen} onClose={() => setModelsOpen(false)} navigate={navigate} />
@@ -490,16 +492,6 @@ function DialogueDialog({ open, episode, onClose }: { open: boolean; episode: Ep
   </Modal>;
 }
 
-function StyleDialog({ open, series, onClose }: { open: boolean; series: Series; onClose: () => void }) {
-  const [style, setStyle] = useState(series.style ?? '');
-  return <Modal open={open} onClose={onClose} title="风格设置" description="风格定义会逐字进入每一镜的提示词，不要写具体剧情。">
-    <form className="stack" onSubmit={event => { event.preventDefault(); updateSeries(series.id, { style: style.trim() }); toast.success('风格已保存'); onClose(); }}>
-      <Field label="风格定义"><textarea rows={5} value={style} onChange={event => setStyle(event.target.value)} placeholder="例如：东方玄幻水墨，冷青灰调，颗粒质感，克制的光" /></Field>
-      <div className="row end"><Button type="button" variant="secondary" onClick={onClose}>取消</Button><Button type="submit">保存</Button></div>
-    </form>
-  </Modal>;
-}
-
 function PromptSettingsDialog({ open, onClose, navigate }: { open: boolean; onClose: () => void; navigate: (route: string) => void }) {
   return <Modal open={open} onClose={onClose} title="提示词设置" description="提示词模板与 Skill 库都在独立页面里，改完立刻生效。">
     <div className="stack">
@@ -557,7 +549,7 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
     const form = splitFormName(source.name).form;
     return { name: source.name, ...(form ? { form } : {}) };
   })();
-  const focusedPrompt = focused ? imagePrompt(episode, focused, settings.promptTemplates, focusedMount) : '';
+  const focusedPrompt = focused ? imagePrompt(withSeriesSetup(episode, series), focused, settings.promptTemplates, focusedMount) : '';
   const focusIndex = focused ? assets.indexOf(focused) : -1;
   // 左右键翻页，但输入框里按键不该翻。
   useEffect(() => {

@@ -7,6 +7,7 @@ import { getStudio, setAssetImage, updateEpisode } from '../../store/studio';
 import { releaseVideo, setVideo } from '../../store/media';
 import { ApiError, callApi, callBinary, credentials, errorMessage, type ImageResult } from '../../lib/api';
 import { videoPrompt, imagePrompt, fixedDescription, referenceText } from '../../lib/prompts';
+import { withSeriesSetup } from '../../lib/promptScope';
 import { fixedHash, generatedImageBlob, validateImage } from '../../lib/imageFile';
 import { modelFor } from '../../lib/endpoints';
 import { shotAttachments } from '../../lib/shotAttachments';
@@ -148,7 +149,8 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
   }, [seriesId, episodeId]);
 
   function defaultPrompt(shot: Shot, templates?: PromptTemplateSet) {
-    return videoPrompt(episode, { ...shot, audioMode: shot.dialogues.some(line => line.text.trim()) ? 'dubbing' : 'silent' }, templates);
+    // 系列级的模板覆盖与风格要落到这一集上，否则在「设置 → 模板」里改的东西到这一页等于没改。
+    return videoPrompt(withSeriesSetup(episode, series), { ...shot, audioMode: shot.dialogues.some(line => line.text.trim()) ? 'dubbing' : 'silent' }, templates);
   }
 
   /** 提交前先在本地把所有会导致付费失败的原因查一遍：参考图、音色、时长、模型。 */
@@ -355,7 +357,7 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
       const mount = sourceImage && source ? { name: source.name, ...(form ? { form } : {}) } : undefined;
       const custom = (promptText ?? '').trim();
       // 自定义提示词也要带上参考图关系，否则图上去了、话没上去，模型只看到两张无关的图。
-      const prompt = custom ? (mount ? `${custom}\n\n${referenceText(mount)}` : custom) : imagePrompt(live!, asset, state.settings.promptTemplates, mount);
+      const prompt = custom ? (mount ? `${custom}\n\n${referenceText(mount)}` : custom) : imagePrompt(series ? withSeriesSetup(live!, series) : live!, asset, state.settings.promptTemplates, mount);
       if (!prompt.trim()) throw new Error('图片提示词不能为空：请在提示词设置里补充内容。');
       // 记下提交时的模型与固定描述：中途被改掉就把结果丢掉，不能悄悄写进存档。
       const hash = fixedHash(fixedDescription(asset));

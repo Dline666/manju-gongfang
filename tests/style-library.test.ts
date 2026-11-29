@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BUILTIN_STYLES, STYLE_ERAS, STYLE_FORMS, STYLE_GENRES, matchesQuery, styleSpecOf } from '../src/lib/builtinStyles';
-import { allStyles, exportLibrary, importPlan, parseImport } from '../src/lib/styleLibrary';
+import { allStyles, exportLibrary, importPlan, normalizeStyle, parseImport, styleSummary } from '../src/lib/styleLibrary';
 
 const valid = {
   id: 'x-1', name: '测试风格', subtitle: '副标题', form: '真人',
@@ -77,6 +77,18 @@ test('导入校验严格：坏在哪一条、哪个字段都要说出来', () =>
     if (!result.ok) assert.match(result.message, pattern);
   }
   assert.equal(parseImport('{ 不是 json').ok, false);
+});
+
+test('一句话概述由名字与副标题拼成，没副标题就不带逗号', () => {
+  assert.equal(styleSummary({ name: '电影写实风', subtitle: '克制配色与戏剧光影' }), '电影写实风，克制配色与戏剧光影');
+  assert.equal(styleSummary({ name: '电影写实风', subtitle: '   ' }), '电影写实风');
+  assert.equal(styleSummary({ name: '  孤名  ' }), '孤名');
+});
+
+test('存之前摘掉空字段：空字符串不该被当成「写过了」', () => {
+  const cleaned = normalizeStyle({ medium: ' 胶片 ', line: '   ', palette: '青橙', forbidden: ['', ' 水印 ', ''] });
+  assert.deepEqual(cleaned, { medium: '胶片', palette: '青橙', forbidden: ['水印'] });
+  assert.deepEqual(normalizeStyle({ forbidden: [''] }), {}, '禁写清单空了就整个键都不留');
 });
 
 test('导入时 id 已存在的跳过，不覆盖本地版本', () => {

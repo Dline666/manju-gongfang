@@ -584,4 +584,9 @@ details.alert.fold ul{margin-top:2px}
 .style-save-primary{background:var(--site-generate);border-color:var(--site-generate-line);color:var(--site-generate-ink)}
 .style-save-primary:hover{background:var(--site-generate-hover)}
 @media(max-width:1100px){.style-card-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:680px){.style-card-grid{grid-template-columns:minmax(0,1fr)}.style-filter-label{flex:0 0 auto}.style-filter-row{gap:6px 10px}}
+@media(max-width:680px){.style-card-grid,.style-card-grid.is-compact{grid-template-columns:minmax(0,1fr)}.style-filter-label{flex:0 0 auto}.style-filter-row{gap:6px 10px}}
+
+/* 弹窗里的风格库：两列卡片，来源条跟标签同一行。 */
+.style-card-grid.is-compact{grid-template-columns:repeat(2,minmax(0,1fr))}
+.style-setup{gap:12px}
+.style-source{padding-bottom:10px;border-bottom:1px solid var(--site-border)}
