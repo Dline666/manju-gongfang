@@ -7,6 +7,7 @@ import type {
 } from '../domain/types';
 import { defaultPromptTemplates, speakerName } from '../domain/types';
 import { effectiveSkills } from './skills';
+import { attachmentLine, MAX_ATTACHMENTS, shotAttachments } from './shotAttachments';
 import { styleBlockText } from './promptTemplates';
 import { effectiveStyle, visibleBlocks } from './promptScope';
 
@@ -142,7 +143,6 @@ const DATA_SOURCES: Record<PromptKindId, DataBlockDef[]> = {
     { source: 'video.heading', title: '镜头开头' },
     { source: 'video.visual', title: '画面与开场' },
     { source: 'video.continuity', title: '承接上一镜' },
-    { source: 'video.references', title: '附件顺序' },
     { source: 'video.action', title: '动作与运镜' },
     { source: 'video.dialogue', title: '对白节奏' },
     { source: 'video.audio', title: '音频模式' },
@@ -154,6 +154,18 @@ const DATA_SOURCES: Record<PromptKindId, DataBlockDef[]> = {
 
 export function dataSourcesFor(kind: PromptKindId): DataBlockDef[] {
   return DATA_SOURCES[kind] ?? [];
+}
+
+/**
+ * 附件编号说明：图1/图2 与真正发出去的图片顺序一一对应。
+ * 它不再走数据块列表——见 prompts.ts 里的「前置块」，永远排在最前面。
+ */
+export function videoAttachmentsText(project: Project, shot: Shot): string {
+  const plan = shotAttachments(project.assets, shot);
+  const lines = plan.attached.map(attachmentLine);
+  if (plan.missing.length) lines.push(`（未附图）：${plan.missing.map(item => item.name).join('、')} —— 这些资产还没有设定图，本次不会发送`);
+  if (plan.dropped.length) lines.push(`（超出上限未发送）：${plan.dropped.join('、')} —— 一次最多 ${MAX_ATTACHMENTS} 张`);
+  return lines.length ? lines.join('\n') : '本镜没有挂载附件图，画面将完全按文字生成。';
 }
 
 // ── Skill 库 ──────────────────────────────────────────────────
@@ -282,7 +294,9 @@ function extractPropsInput(project: Project): string {
 
 const selectedSkills = (project: Project, ids: SkillId[], overrides?: Record<string, string>) => effectiveSkills(overrides).filter(s => project.skills.includes(s.id) && ids.includes(s.id)).map(s => `【${s.name}】${s.template}`).join('\n');
 
-export interface RenderContext { project: Project; asset?: Asset; shot?: Shot; global?: PromptTemplateSet }
+export interface ReferenceMount { name: string; form?: string }
+/** 挂载的参考图是什么。form 是「阿青 · 战损」里那个「战损」。 */
+export interface RenderContext { project: Project; asset?: Asset; shot?: Shot; global?: PromptTemplateSet; reference?: ReferenceMount }
 
 const AUDIO_MODES = { original: '原声', dubbing: '后期配音', silent: '静音' } as const;
 
@@ -327,9 +341,13 @@ export function renderData(source: PromptDataSource, ctx: RenderContext): string
       return lines.filter(Boolean).join('\n');
     }
     case 'image.subject': return asset ? `主体：${asset.name}\n${fixedDescription(asset)}` : '';
+    case 'image.reference': return ctx.reference ? referenceText(ctx.reference) : '';
     case 'image.style': return styleBlockText(effectiveStyle(project, ctx.global));
     case 'image.skills': return selectedSkills(project, ['image'], ctx.global?.builtinSkills);
-    case 'video.heading': return shot ? `第${shot.number}镜，${shot.duration}秒。\n风格：${project.style}` : '';
+    // 没有一句话风格时不要留下光秃秃的「风格：」——那会让模型以为后面该有内容。
+    case 'video.heading': return shot
+      ? [`第${shot.number}镜，${shot.duration}秒。`, project.style.trim() ? `风格：${project.style.trim()}` : ''].filter(Boolean).join('\n')
+      : '';
     case 'video.visual': {
       if (!shot) return '';
       const lines = [shot.visual.trim() ? `画面：${shot.visual.trim()}` : '', shot.start.trim() ? `开场：${shot.start.trim()}` : ''];
@@ -341,14 +359,7 @@ export function renderData(source: PromptDataSource, ctx: RenderContext): string
       const previous = project.shots[index - 1];
       return previous?.end ? `上一镜终点：${previous.end}` : '';
     }
-    case 'video.references': {
-      if (!shot) return '';
-      const lines = shot.references.flatMap((r, i) => {
-        const item = project.assets.find(a => a.id === r.assetId && a.imageId && a.kind !== 'voice');
-        return item ? [`图${i + 1}：${roleNames[r.role]} · ${item.name}`] : [];
-      });
-      return lines.length ? lines.join('\n') : '本镜没有挂载附件。';
-    }
+    case 'video.references': return shot ? videoAttachmentsText(project, shot) : '';
     case 'video.action': return shot ? `动作：${shot.action}\n运镜：${shot.camera}\n终点：${shot.end}` : '';
     case 'video.dialogue': {
       if (!shot) return '';
@@ -363,9 +374,16 @@ export function renderData(source: PromptDataSource, ctx: RenderContext): string
   }
 }
 
-const roleNames = { reference_image: '参考图', first_frame: '首帧', last_frame: '尾帧' };
+/**
+   * 参考图不能只是「多挂一张图」：不写清它代表谁、要沿用什么，
+   * 模型会把两张图当成两个主体，出图里直接冒出两个人。
+   */
+  export function referenceText(reference: ReferenceMount): string {
+    const who = reference.form ? `${reference.name}（${reference.form}）` : reference.name;
+    return `参考图：${who}的当前设定图。沿用其中的人物外观、服装、材质与配色，只按上面的主体描述做本资产的改动，其余保持一致。`;
+  }
 
-function existingAssets(project: Project, kind: 'character' | 'scene' | 'prop'): string {
+  function existingAssets(project: Project, kind: 'character' | 'scene' | 'prop'): string {
   const list = project.assets.filter(asset => asset.kind === kind);
   if (!list.length) return '';
   return list.map(asset => `${kindNames[kind]}「${asset.name}」：${fixedDescription(asset)}`).join('\n');

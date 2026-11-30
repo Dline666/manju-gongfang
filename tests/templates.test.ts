@@ -74,6 +74,8 @@ test('数据源清单按 kind 覆盖三类提取与四个步骤，且不属于�
   for (const kind of ['image-character', 'image-scene', 'image-prop'] as const) {
     assert.deepEqual(dataSourcesFor(kind).map(item => item.source), ['image.task', 'image.subject', 'image.style', 'image.skills'], `${kind} 的数据源`);
   }
+  // 参考图说明不再走数据块列表，而是生成时强制前置（见 tests/prompts 的顺序断言）。
+  assert.ok(!dataSourcesFor('video').some(item => item.source === 'video.references'), '附件顺序不能同时出现在数据块里，否则会重复两遍');
   assert.ok(dataSourcesFor('video').some(item => item.source === 'video.assets'));
   for (const kind of ['script', 'director', 'image-character', 'image-scene', 'image-prop', 'video'] as const) {
     assert.ok(dataSourcesFor(kind).some(item => item.source.endsWith('skills')), `${kind} 必须有 Skill 数据源`);
@@ -168,6 +170,28 @@ test('风格设定：作品覆盖优先，其次全局，最后空', () => {
   const empty = makeProject({ v: 3, overrides: { style: {} } });
   assert.deepEqual(effectiveStyle(empty, global), {}, '显式空的风格覆盖不跟随全局');
   assert.deepEqual(effectiveStyle(project), {}, '都没有时是空：系统不预置画风文案');
+});
+
+test('挂了参考图，图片提示词要说清它代表谁；没挂就一个字都不提', () => {
+  const project = makeProject();
+  const plain = imagePrompt(project, scene);
+  assert.ok(!plain.includes('参考图：'), '没挂参考图时不能凭空出现参考图段');
+  const withRef = imagePrompt(project, scene, undefined, { name: '阿青', form: '战损' });
+  assert.ok(withRef.includes('参考图：阿青（战损）的当前设定图'), '要说清图是谁的、哪个形态');
+  assert.ok(withRef.includes('沿用其中的人物外观、服装、材质与配色'), '还要说清这张图用来沿用什么');
+  assert.equal(withRef.indexOf('参考图：'), 0, '图注要排在最前面：模型先知道图是谁，再看画面描述');
+});
+
+test('视频提示词的第一句就是附件编号，排在所有用户块之前', () => {
+  const project = makeProject();
+  // 用户在模板里写的块：如果附件说明排在它后面，模型会先按文字把主体脑补完。
+  const custom = makeProject({ v: 3 });
+  const spec = videoSpec(custom, custom.shots[0]);
+  const first = spec.blocks[0];
+  assert.equal(first.id, 'data.video.references');
+  assert.ok(first.locked, '前置块是系统块，不进用户模板计划');
+  assert.ok(videoPrompt(custom, custom.shots[0]).startsWith('图1：') || videoPrompt(custom, custom.shots[0]).startsWith('本镜没有挂载附件图'),
+    '视频提示词开头必须是附件说明');
 });
 
 test('风格设定展开到图片/视频提示词，project.style 仍保留', () => {
@@ -512,4 +536,15 @@ test('镜数与时长相关的字段能通过存档 schema', () => {
   assert.equal(saved.settings.promptTemplates!.builtinSkills!.script, '改过的正文');
   assert.equal(saved.settings.promptTemplates!.templates!.script!.blocks![0].enabled, false);
   assert.equal(saved.settings.promptTemplates!.templates!.script!.blocks![0].note, '新增');
+});
+
+test('没有一句话风格时，镜头开头不留光秃秃的「风格：」', () => {
+  const project = { ...makeProject(), style: '' };
+  const text = videoPrompt(project, project.shots[0]);
+  assert.ok(!/风格：\s*(\n|$)/.test(text), '空风格不能留下一行没人接的「风格：」');
+  // 结构化风格走的是【风格块】，和「风格：」是两个来源，互不冒充。
+  const withBlock = { ...makeProject({ v: 3, overrides: { templates: {}, style: { medium: '35mm 胶片颗粒' } } }), style: '电影写实风，克制配色' };
+  const styled = videoPrompt(withBlock, withBlock.shots[0]);
+  assert.ok(styled.includes('风格：电影写实风，克制配色'), '一句话概述要进「风格：」那一行');
+  assert.ok(styled.includes('【风格块】') && styled.includes('介质：35mm 胶片颗粒'), '五个字段要进【风格块】');
 });

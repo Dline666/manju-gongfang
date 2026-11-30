@@ -977,10 +977,11 @@ test("paid network failures are submission_unknown, with one attempt and no raw 
   }
 });
 test("paid header and body timeouts are bounded, aborted and never retried", async () => {
+  // 生图有自己的 image 时限（排队+出图本来就慢），所以要连它一起压，否则这里会等满 5 分钟。
   for (const phase of ["headers", "body"]) for (const [action, provider] of [["image", "openai"], ["image", "seedream"], ["extract-characters", "gemini"], ["extract-scenes", "deepseek"]]) {
     let calls = 0;
     let signal: AbortSignal | null | undefined;
-    const handle = createHandler({ timeouts: { generation: 5 }, fetch: async (_url, init) => {
+    const handle = createHandler({ timeouts: { generation: 5, image: 5 }, fetch: async (_url, init) => {
       calls++; signal = init.signal;
       return phase === "headers" ? await new Promise<Response>(() => {}) : new Response(new ReadableStream<Uint8Array>());
     } });
@@ -1216,6 +1217,44 @@ test("custom endpoint that never answers reports a timeout instead of 'unknown r
   assert.equal(response.status, 504);
   const result = await response.json();
   assert.equal(result.error, "endpoint_timeout", "端点没回话要说超时，不能说成「结果未知」");
+});
+
+test("生图走 image 时限，不被提交类请求的 generation 时限牵连", async () => {
+  // 上游要 60ms 才回：generation 给 10ms、image 给 5000ms。
+  // 如果生图错误地套用 generation，这里必然 504——所以请求成功就说明用的是 image 时限。
+  const handle = createHandler({
+    resolveHost: async () => ["8.8.8.8"],
+    timeouts: { generation: 10, image: 5000 },
+    fetch: async () => { await new Promise(resolve => setTimeout(resolve, 60)); return Response.json({ data: [{ b64_json: PNG }] }); },
+  });
+  const response = await handle(request("image", input("openai", { prompt: "设定图" })));
+  assert.equal(response.status, 200, "排队 + 出图超过两分钟是常态，不能被 120 秒的提交时限掐断");
+});
+
+test("生图超过 image 时限报超时，不会静默挂住", async () => {
+  const hang = (_url: string, init: RequestInit) => new Promise<never>((_resolve, reject) => { init.signal?.addEventListener("abort", () => reject(new Error("aborted"))); });
+  // 内置渠道超时按「结果未知」处理（可能已经计费，不能让人直接重发）；
+  // 自定义端点能明确报端点超时，好让人去查中转站。
+  for (const [provider, extra, code] of [
+    ["openai", {}, "submission_unknown"],
+    ["openai-compatible", { model: "gpt-image-2", baseUrl: CUSTOM_BASE }, "endpoint_timeout"],
+  ] as const) {
+    const handle = createHandler({ resolveHost: async () => ["8.8.8.8"], timeouts: { image: 20 }, fetch: hang });
+    const response = await handle(request("image", input(provider, { prompt: "设定图", ...extra })));
+    assert.equal(response.status, 504, `${provider} 超时应当报错而不是一直挂着`);
+    assert.equal((await response.json()).error, code);
+  }
+});
+
+test("提交类请求仍然用 generation 时限，没被生图的加长带跑", async () => {
+  const handle = createHandler({
+    resolveHost: async () => ["8.8.8.8"],
+    timeouts: { generation: 20, image: 5000 },
+    fetch: (_url, init) => new Promise((_resolve, reject) => { init.signal?.addEventListener("abort", () => reject(new Error("aborted"))); }),
+  });
+  const response = await handle(request("screenplay", input("gemini", { prompt: "提示词" })));
+  assert.equal(response.status, 504, "视频/剧本提交本来就快，不该跟着等五分钟");
+  assert.equal((await response.json()).error, "submission_unknown");
 });
 
 test("builtin providers keep their own error mapping", async () => {
