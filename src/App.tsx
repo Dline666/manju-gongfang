@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type CSSProperties } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { Clapperboard, FileText, FolderOpen, HardDrive, MessagesSquare, Settings2, ChevronRight, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { Toaster } from 'sonner';
 import { SidebarProvider, Sidebar, SidebarContent, SidebarHeader, SidebarFooter, SidebarTrigger, useSidebar } from '@/components/ui/sidebar';
@@ -42,6 +42,9 @@ function Studio() {
   const [route, setRoute] = useState<string>(readRoute);
   const parsed = parseRoute(route);
   const { setOpenMobile, open: sidebarOpen, toggleSidebar, isMobile } = useSidebar();
+  const sidebarCollapsed = !isMobile && !sidebarOpen;
+  const sidebarToggle = useRef<HTMLButtonElement>(null);
+  const toggleLabel = sidebarCollapsed ? '展开侧边栏' : '收起侧边栏';
   const { jobs } = useJobs();
 
   const series = parsed.page === 'library' && parsed.seriesId
@@ -59,6 +62,11 @@ function Studio() {
   useEffect(() => { const running = jobs.some(job => job.status === 'running' || job.status === 'queued'); if (!running) return; const handler = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; }; window.addEventListener('beforeunload', handler); return () => window.removeEventListener('beforeunload', handler); }, [jobs]);
 
   function go(next: string) { location.hash = `/${next}`; setRoute(next); setOpenMobile(false); window.scrollTo({ top: 0, behavior: 'instant' }); }
+  function keepSidebarFocus(event: KeyboardEvent<HTMLDivElement>) {
+    // Provider 在 window 处理快捷键；先把即将被隐藏的焦点移到常驻按钮。
+    if (sidebarCollapsed || isMobile || event.key !== 'b' || !(event.ctrlKey || event.metaKey)) return;
+    if (event.target instanceof Element && event.target.closest('.brand, .sidebar-episode-list')) sidebarToggle.current?.focus();
+  }
   const settingsPage = parsed.page === 'settings' ? (parsed.templates ? 'templates' : 'models') : null;
   const SettingsPage = settingsPage ? settingsPages[settingsPage] : null;
 
@@ -67,48 +75,42 @@ function Studio() {
       : series ? [series.name, ...(episode ? [episode.title || `第${episode.number}集`] : [])] : ['作品集'];
 
   return <>
-    <Sidebar collapsible="icon">
+    <Sidebar collapsible="icon" onKeyDown={isMobile ? undefined : keepSidebarFocus}>
       <SidebarHeader className="sidebar-head">
-        {/* 收起后这个按钮就消失了：展开入口藏在品牌图标里，hover 才显形。 */}
-        <button
-          className="brand"
-          onClick={() => (!sidebarOpen && !isMobile ? toggleSidebar() : go('chat'))}
-          aria-label={sidebarOpen ? '漫剧工坊' : '展开侧边栏'}
-          aria-expanded={sidebarOpen}
-          title={sidebarOpen ? undefined : '展开侧边栏'}
-        >
-          <span className="brand-mark">
-            <Clapperboard size={24} strokeWidth={1.7} className="brand-glyph" />
-            <PanelLeftOpen size={17} className="brand-expand" />
-          </span>
+        <button type="button" className="brand" onClick={() => go('chat')} aria-label="漫剧工坊">
+          <span className="brand-mark" aria-hidden="true"><Clapperboard size={24} strokeWidth={1.7} /></span>
           <span className="brand-text">漫剧工坊<small>MANJU STUDIO</small></span>
         </button>
-        {sidebarOpen && <button
+        {!isMobile && <button
+          ref={sidebarToggle}
+          type="button"
           className="sidebar-toggle"
           onClick={toggleSidebar}
-          aria-label="收起侧边栏"
-          aria-expanded={true}
-          title="收起侧边栏"
+          aria-label={toggleLabel}
+          aria-expanded={sidebarOpen}
+          title={toggleLabel}
         >
-          <PanelLeftClose size={17} />
+          <span className="brand-mark sidebar-toggle-mark" aria-hidden="true"><Clapperboard size={24} strokeWidth={1.7} /></span>
+          <PanelLeftOpen size={17} className="sidebar-toggle-open" aria-hidden="true" />
+          <PanelLeftClose size={17} className="sidebar-toggle-close" aria-hidden="true" />
         </button>}
       </SidebarHeader>
       <SidebarContent>
         <div className="sidebar-section-label">创作空间</div>
-        {navigation.map(item => <button key={item.id} className={`nav-item ${parsed.page === item.id ? 'active' : ''}`} onClick={() => go(item.id)} title={sidebarOpen ? undefined : item.title}>
+        {navigation.map(item => <button key={item.id} className={`nav-item ${parsed.page === item.id ? 'active' : ''}`} onClick={() => go(item.id)} aria-label={item.title} title={sidebarCollapsed ? item.title : undefined}>
           <item.icon size={19} /><span className="nav-label">{item.title}</span>
           {item.id === 'library' && <span className="nav-count">{state.series.length}</span>}
         </button>)}
         {series && <div className="sidebar-episode-list">
           <div className="sidebar-section-label">当前系列</div>
           {series.episodes.map(item => <button key={item.id} className={`nav-item nav-sub ${episode?.id === item.id ? 'active' : ''}`} onClick={() => go(`library/${series.id}/${item.id}`)}>
-            <span className="episode-dot" />第{item.number}集 {item.title || '未命名'}
+            <span className="episode-dot" /><span className="sidebar-episode-title">第{item.number}集 {item.title || '未命名'}</span>
           </button>)}
         </div>}
       </SidebarContent>
       <SidebarFooter>
-        <button className={`nav-item ${settingsPage === 'models' ? 'active' : ''}`} onClick={() => go('settings')} title={sidebarOpen ? undefined : '模型配置'}><Settings2 size={18} /><span className="nav-label">模型配置</span></button>
-        <button className={`nav-item ${settingsPage === 'templates' ? 'active' : ''}`} onClick={() => go('settings/templates')} title={sidebarOpen ? undefined : '提示词模板'}><FileText size={18} /><span className="nav-label">提示词模板</span></button>
+        <button className={`nav-item ${settingsPage === 'models' ? 'active' : ''}`} onClick={() => go('settings')} aria-label="模型配置" title={sidebarCollapsed ? '模型配置' : undefined}><Settings2 size={18} /><span className="nav-label">模型配置</span></button>
+        <button className={`nav-item ${settingsPage === 'templates' ? 'active' : ''}`} onClick={() => go('settings/templates')} aria-label="提示词模板" title={sidebarCollapsed ? '提示词模板' : undefined}><FileText size={18} /><span className="nav-label">提示词模板</span></button>
         <div className="local-status"><span className="status-dot" /><span>本地创作空间</span><span className="version-label">BETA</span></div>
       </SidebarFooter>
     </Sidebar>
@@ -161,5 +163,5 @@ function sidebarStartsOpen(): boolean {
 }
 
 export default function App() {
-  return <SidebarProvider defaultOpen={sidebarStartsOpen()} style={{ '--sidebar-width': '240px', '--sidebar-width-icon': '64px' } as CSSProperties}><Studio /></SidebarProvider>;
+  return <SidebarProvider defaultOpen={sidebarStartsOpen()} style={{ '--sidebar-width': '190px', '--sidebar-width-icon': '72px' } as CSSProperties}><Studio /></SidebarProvider>;
 }

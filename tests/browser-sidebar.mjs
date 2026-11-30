@@ -1,186 +1,166 @@
-// 侧栏收起/展开验收：宽度、文案、图标居中、刷新后保持。
-import { chromium } from '@playwright/test';
+// 侧栏收起/展开：桌面宽度、真实悬停、键盘焦点、剧集和移动抽屉。
+import { chromium, expect } from '@playwright/test';
 import assert from 'node:assert/strict';
 
 const browser = await chromium.launch({ executablePath: 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', headless: true });
+const base = 'http://127.0.0.1:5173/';
+const selector = '[data-slot=sidebar-container]';
+const toggleFor = page => page.locator(`${selector} .sidebar-toggle`);
+const savedCollapsed = { name: 'sidebar_state', value: 'false', url: base };
 const results = [];
+
+async function expectWidth(page, width) {
+  await expect.poll(() => page.evaluate(() => {
+    const measure = selector => Math.round(document.querySelector(selector)?.getBoundingClientRect().width ?? -1);
+    const workspaceLeft = Math.round(document.querySelector('.workspace')?.getBoundingClientRect().left ?? -1);
+    return [measure('[data-slot=sidebar-container]'), measure('[data-slot=sidebar-gap]'), workspaceLeft];
+  }), { message: '面板、占位和主区左边缘应同步' }).toEqual([width, width, width]);
+}
+
 try {
   for (const width of [1440, 1024]) {
     const context = await browser.newContext({ viewport: { width, height: 900 } });
     const page = await context.newPage();
     const errors = [];
-    page.on('pageerror', e => errors.push(e.message));
-    await page.goto('http://127.0.0.1:5173/#/chat');
-    await page.locator('.sidebar-toggle').waitFor({ timeout: 15000 });
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${base}#/chat`);
+    const toggle = toggleFor(page);
+    const sidebar = page.locator(selector);
+    const header = sidebar.locator('.sidebar-head');
+    const mark = toggle.locator('.sidebar-toggle-mark');
+    const arrow = toggle.locator('.sidebar-toggle-open');
+    const brand = sidebar.locator('.brand');
+    const label = sidebar.locator('.nav-label').first();
+    await expectWidth(page, 190);
+    await expect(toggle).toHaveAccessibleName('收起侧边栏');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(brand.locator('.brand-text')).toBeVisible();
+    await expect(label).toHaveCSS('opacity', '1');
+    const top = await header.evaluate(el => el.getBoundingClientRect().top);
 
-    const asideWidth = () => page.evaluate(() => {
-      const container = document.querySelector('[data-slot=sidebar-container]');
-      return container ? Math.round(container.getBoundingClientRect().width) : -1;
-    });
-    const toggle = page.locator('.sidebar-toggle');
-
-    // 展开态
-    assert.equal(await asideWidth(), 240, '展开应 240px');
-    assert.equal(await toggle.getAttribute('aria-label'), '收起侧边栏');
-    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
-    const brandVisible = await page.locator('.brand-text').isVisible();
-    const labelVisible = await page.locator('.nav-label').first().isVisible();
-    assert.ok(brandVisible && labelVisible, '展开时应显示文字');
-
-    // 收起
     await toggle.click();
-    await page.waitForTimeout(450);
-    assert.equal(await asideWidth(), 64, '收起应 64px');
-    assert.equal(await page.locator('.brand-text').isVisible(), false, '收起后品牌文字应隐藏');
-    assert.equal(await page.locator('.nav-label').first().isVisible(), false, '收起后导航文字应隐藏');
-    // 收起后独立的收起按钮消失，展开入口藏进品牌图标里
-    assert.equal(await page.locator('.sidebar-toggle').count(), 0, '收起后不该再留独立按钮');
-    assert.equal(await page.locator('.brand').getAttribute('aria-label'), '展开侧边栏');
-    assert.equal(await page.locator('.brand').getAttribute('aria-expanded'), 'false');
+    await expectWidth(page, 72);
+    await expect(toggle).toHaveAccessibleName('展开侧边栏');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(brand).toBeHidden();
+    await expect(label).toHaveCSS('opacity', '0');
+    await expect(sidebar.locator('.local-status')).toBeHidden();
+    await page.mouse.move(300, 30);
+    await expect(mark).toHaveCSS('opacity', '1');
+    await expect(arrow).toHaveCSS('opacity', '0');
+    await toggle.hover();
+    await expect(mark).toHaveCSS('opacity', '0');
+    await expect(arrow).toHaveCSS('opacity', '1');
 
-    // 展开箭头平时藏着（opacity 0），hover 品牌图标才浮现
-    const revealStates = await page.evaluate(() => {
-      const expand = document.querySelector('.brand-expand');
-      const glyph = document.querySelector('.brand-glyph');
-      return { expandOpacity: getComputedStyle(expand).opacity, glyphOpacity: getComputedStyle(glyph).opacity };
-    });
-    assert.equal(revealStates.expandOpacity, '0', '未 hover 时展开箭头应隐藏');
-    assert.equal(revealStates.glyphOpacity, '1', '未 hover 时显示场记板');
-    await page.locator('.brand').hover();
-    await page.waitForTimeout(400);
-    const hoveredStates = await page.evaluate(() => {
-      const expand = document.querySelector('.brand-expand');
-      const glyph = document.querySelector('.brand-glyph');
-      return { expandOpacity: getComputedStyle(expand).opacity, glyphOpacity: getComputedStyle(glyph).opacity };
-    });
-    assert.equal(hoveredStates.expandOpacity, '1', 'hover 后展开箭头应浮现');
-    assert.equal(hoveredStates.glyphOpacity, '0', 'hover 后场记板应让位');
-
-    // 图标必须居中，不能贴在左边；图标块应是正方形，不能变成窄高条。
-    const geometry = await page.evaluate(() => {
-      const container = document.querySelector('[data-slot=sidebar-container]');
-      const box = container.getBoundingClientRect();
-      const items = [...container.querySelectorAll('[data-slot=sidebar-content] .nav-item, [data-slot=sidebar-footer] .nav-item')].map(el => {
-        const icon = el.querySelector('svg');
-        const ir = icon.getBoundingClientRect();
-        const er = el.getBoundingClientRect();
-        return {
-          iconCenter: Math.round(ir.x + ir.width / 2),
-          itemCenter: Math.round(er.x + er.width / 2),
-          itemWidth: Math.round(er.width),
-          itemHeight: Math.round(er.height),
-          itemLeft: Math.round(er.x - box.x),
-          overflowRight: Math.round(er.right - box.right),
-        };
-      });
-      const brandIcon = container.querySelector('.brand-mark').getBoundingClientRect();
+    const geometry = await sidebar.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      const center = node => { const box = node.getBoundingClientRect(); return box.x + box.width / 2; };
       return {
-        boxCenter: Math.round(box.x + box.width / 2),
-        items,
-        brandCenter: Math.round(brandIcon.x + brandIcon.width / 2),
-        scrollWidth: container.scrollWidth,
-        clientWidth: container.clientWidth,
+        center: center(el), toggle: center(el.querySelector('.sidebar-toggle')),
+        items: [...el.querySelectorAll('.nav-item')].map(item => {
+          const box = item.getBoundingClientRect();
+          return { center: center(item.querySelector('svg')), width: box.width, height: box.height, fits: box.left >= r.left && box.right <= r.right };
+        }),
+        fits: el.scrollWidth <= el.clientWidth + 1,
       };
     });
+    assert.equal(await header.evaluate(el => el.getBoundingClientRect().top), top, '品牌行不应上下跳动');
+    assert.ok(Math.abs(geometry.center - geometry.toggle) <= 1, '切换按钮应居中');
+    assert.ok(geometry.fits && geometry.items.length === 4);
     for (const item of geometry.items) {
-      assert.ok(Math.abs(item.iconCenter - geometry.boxCenter) <= 6, `图标应居中：${item.iconCenter} vs ${geometry.boxCenter}`);
-      assert.ok(item.overflowRight <= 1, `导航项不得溢出侧栏：${item.overflowRight}`);
-      assert.ok(item.itemLeft >= 0, `导航项不得越出左边界：${item.itemLeft}`);
-      // 窄高条是这版最典型的失败形态：文字没藏干净，把图标挤成一条竖缝。
-      assert.ok(Math.abs(item.itemWidth - item.itemHeight) <= 2, `图标块应为正方形，实际 ${item.itemWidth}×${item.itemHeight}`);
+      assert.ok(item.fits && Math.abs(item.width - item.height) <= 2, `导航项应为栏内方块：${JSON.stringify(item)}`);
+      assert.ok(Math.abs(item.center - geometry.center) <= 2, `图标应居中：${JSON.stringify(item)}`);
     }
-    assert.ok(Math.abs(geometry.brandCenter - geometry.boxCenter) <= 6, `品牌图标应居中：${geometry.brandCenter} vs ${geometry.boxCenter}`);
-    assert.equal(geometry.scrollWidth <= geometry.clientWidth + 1, true, '收起后不应出现横向滚动');
 
-    // 收起后状态文字不该留着挤成竖排
-    const localStatus = await page.evaluate(() => {
-      const el = document.querySelector('.local-status');
-      if (!el) return null;
-      const r = el.getBoundingClientRect();
-      return { visible: getComputedStyle(el).display !== 'none', w: Math.round(r.width), h: Math.round(r.height) };
-    });
-    assert.ok(!localStatus || !localStatus.visible, `收起后本地状态不该显示，实际 ${JSON.stringify(localStatus)}`);
-
-    // tooltip 语义：收起后必须有 title
-    const titles = await page.evaluate(() => [...document.querySelectorAll('[data-slot=sidebar-container] .nav-item')].map(el => el.getAttribute('title')));
-    assert.ok(titles.every(Boolean), `收起后每个导航项都要有 title，实际：${JSON.stringify(titles)}`);
-
-    // 刷新后保持收起
+    await page.mouse.move(300, 30);
     await page.reload();
-    await page.locator('.brand').waitFor({ timeout: 15000 });
-    await page.waitForTimeout(300);
-    assert.equal(await asideWidth(), 64, '刷新后应保持收起');
-    assert.equal(await page.locator('.brand').getAttribute('aria-label'), '展开侧边栏');
+    await expectWidth(page, 72);
+    await expect(toggle).toHaveAccessibleName('展开侧边栏');
+    await page.keyboard.press('Tab');
+    await expect(toggle).toBeFocused();
+    await expect(arrow).toHaveCSS('opacity', '1');
+    await page.keyboard.press('Enter');
+    await expectWidth(page, 190);
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press('Space');
+    await expectWidth(page, 72);
+    await expect(toggle).toBeFocused();
 
-    // 收起后仍要能导航：文字藏了，图标必须还是可点的入口（此刻仍是收起态）。
-    await page.locator('[data-slot=sidebar-container] .nav-item[title="作品集"]').click();
-    await page.waitForTimeout(600);
-    assert.match(page.url(), /#\/library/, '收起后点图标应能跳转');
-    assert.equal(await asideWidth(), 64, '跳转后应保持收起');
+    const library = sidebar.getByRole('button', { name: '作品集', exact: true });
+    await expect(library).toHaveAttribute('title', '作品集');
+    await library.click();
+    await expect(page).toHaveURL(/#\/library$/);
+    await expectWidth(page, 72);
+    await toggle.click();
+    await expectWidth(page, 190);
+    await expect(label).toHaveCSS('opacity', '1');
 
-    // 展开入口在品牌图标上：hover 显形后点它
-    await page.locator('.brand').hover();
-    await page.waitForTimeout(300);
-    await page.locator('.brand').click();
-    await page.waitForTimeout(450);
-    assert.equal(await asideWidth(), 240, '点品牌图标应能展开');
-    assert.equal(await page.locator('.nav-label').first().isVisible(), true);
-    await page.locator('.sidebar-toggle').click();
-    await page.waitForTimeout(450);
+    if (width === 1024) {
+      await page.getByRole('button', { name: '新建系列' }).first().click();
+      await page.getByLabel('系列名称').fill('雨夜山门');
+      await page.getByRole('button', { name: '创建并打开' }).click();
+      await expect(page.locator('.series-page')).toBeVisible();
+      const episodes = sidebar.locator('.sidebar-episode-list');
+      await expect(episodes.getByRole('button', { name: /第1集/ })).toBeVisible();
+      await page.getByRole('button', { name: '新增集数' }).click();
+      const createEpisode = page.getByRole('dialog', { name: '新增集数' });
+      const longTitle = '她在暴雨夜穿过山门之后终于想起那封未曾寄出的信';
+      await createEpisode.getByLabel('集标题').fill(longTitle);
+      await createEpisode.getByRole('button', { name: '新增集数' }).click();
+      await expect(page.locator('.episode-page')).toBeVisible();
+      const active = episodes.getByRole('button', { name: `第2集 ${longTitle}` });
+      await expect(active).toHaveClass(/\bactive\b/);
+      const title = active.locator('.sidebar-episode-title');
+      await expect(title).toHaveCSS('text-overflow', 'ellipsis');
+      assert.ok(await title.evaluate(el => el.scrollWidth > el.clientWidth), '长集名应裁切而不是撑宽侧栏');
+      const episodeUrl = page.url();
+      await active.focus();
+      await page.keyboard.press('Control+b');
+      await expectWidth(page, 72);
+      await expect(episodes).toBeHidden();
+      await expect(toggle).toBeFocused();
+      await expect(page).toHaveURL(episodeUrl);
+      await toggle.click();
+      await expectWidth(page, 190);
+      await expect(active).toBeVisible();
+      await expect(active).toHaveClass(/\bactive\b/);
+      await expect(page).toHaveURL(episodeUrl);
+    }
 
-    // 主区域不能因此横向溢出
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), true, `${width} 横向溢出`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), `${width} 不应横向溢出`);
     assert.deepEqual(errors, []);
-    results.push({ width, passed: true, geometry: { items: geometry.items.length } });
+    results.push({ width, passed: true });
     await context.close();
   }
 
-  // 键盘可达：收起后展开入口只剩品牌图标一个，键盘用户必须能够到它。
-  // 收起状态下重新加载，保证焦点从文档起点开始。
-  const keyboard = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  const kbd = await keyboard.newPage();
-  await kbd.goto('http://127.0.0.1:5173/#/chat');
-  await kbd.locator('.sidebar-toggle').waitFor();
-  await kbd.locator('.sidebar-toggle').click();
-  await kbd.waitForTimeout(500);
-  await kbd.reload();
-  await kbd.locator('.brand').waitFor();
-  await kbd.waitForTimeout(500);
-  await kbd.keyboard.press('Tab');
-  const firstStop = await kbd.evaluate(() => ({
-    cls: String(document.activeElement?.className ?? ''),
-    label: document.activeElement?.getAttribute?.('aria-label') ?? '',
-  }));
-  assert.ok(firstStop.cls.includes('brand'), `收起后第一次 Tab 应落在品牌图标，实际 ${JSON.stringify(firstStop)}`);
-  assert.equal(firstStop.label, '展开侧边栏', '聚焦后应读作展开侧边栏');
-  await kbd.waitForTimeout(400);
-  assert.equal(await kbd.evaluate(() => getComputedStyle(document.querySelector('.brand-expand')).opacity), '1', '键盘聚焦时箭头应浮现');
-  await kbd.keyboard.press('Enter');
-  await kbd.waitForTimeout(500);
-  assert.equal(await kbd.evaluate(() => Math.round(document.querySelector('[data-slot=sidebar-container]').getBoundingClientRect().width)), 240, '回车应展开');
-  results.push({ width: 1440, passed: true, keyboard: firstStop });
-  await keyboard.close();
+  const touch = await browser.newContext({ viewport: { width: 1024, height: 900 }, hasTouch: true, reducedMotion: 'reduce' });
+  await touch.addCookies([savedCollapsed]);
+  const tablet = await touch.newPage();
+  await tablet.goto(`${base}#/chat`);
+  await expectWidth(tablet, 72);
+  assert.ok(await tablet.evaluate(() => matchMedia('(hover: none)').matches));
+  await expect(toggleFor(tablet).locator('.sidebar-toggle-open')).toHaveCSS('opacity', '1');
+  await toggleFor(tablet).tap();
+  await expectWidth(tablet, 190);
+  await expect(tablet.locator(`${selector} .nav-label`).first()).toHaveCSS('transition-delay', '0s');
+  await touch.close();
+  results.push({ touch: true, reducedMotion: true, passed: true });
 
-  // 移动端不该出现桌面图标栏，仍走抽屉。
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await phone.addCookies([savedCollapsed]);
   const mobile = await phone.newPage();
-  await mobile.goto('http://127.0.0.1:5173/#/chat');
-  await mobile.waitForTimeout(1500);
-  const mobileState = await mobile.evaluate(() => {
-    const container = document.querySelector('[data-slot=sidebar-container]');
-    const trigger = document.querySelector('.mobile-menu');
-    return {
-      desktopBarVisible: container ? getComputedStyle(container).display !== 'none' : false,
-      hasMobileTrigger: Boolean(trigger) && getComputedStyle(trigger).display !== 'none',
-    };
-  });
-  assert.equal(mobileState.desktopBarVisible, false, '移动端不该显示桌面侧栏');
-  assert.equal(mobileState.hasMobileTrigger, true, '移动端应有抽屉触发按钮');
-  await mobile.locator('.mobile-menu').click();
-  await mobile.waitForTimeout(700);
-  assert.equal(await mobile.evaluate(() => Boolean(document.querySelector('[role=dialog]'))), true, '抽屉应能打开');
-  assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), true, '移动端横向溢出');
-  results.push({ width: 390, passed: true, mobile: mobileState });
+  await mobile.goto(`${base}#/chat`);
+  await expect(mobile.locator(selector)).toBeHidden();
+  await mobile.getByRole('button', { name: '打开导航' }).click();
+  const drawer = mobile.getByRole('dialog', { name: 'Sidebar' });
+  await expect(drawer).toBeVisible();
+  await expect(drawer.locator('.brand-text')).toBeVisible();
+  await expect(drawer.locator('.sidebar-toggle')).toHaveCount(0);
+  await drawer.getByRole('button', { name: '作品集', exact: true }).click();
+  await expect(drawer).toBeHidden();
+  await expect(mobile).toHaveURL(/#\/library$/);
+  assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), '手机不应横向溢出');
   await phone.close();
+  results.push({ width: 390, passed: true });
   console.log(JSON.stringify({ passed: true, results }, null, 2));
 } finally { await browser.close(); }
