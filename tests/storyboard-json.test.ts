@@ -48,6 +48,7 @@ test('合规 JSON 通过校验并转出镜头与资产', () => {
   assert.equal(result.shots[0].camera, '中景·固定·平视');
   assert.equal(result.shots[0].assetIds.includes('char-linwan'), true);
   assert.equal(result.shots[0].assetIds.includes('scene-gate'), true, 'sceneId 要算进本镜在场资产');
+  assert.equal(result.shots[0].sceneAssetId, 'scene-gate', '要保留明确场景，不能与其他场景参考混淆');
   assert.deepEqual(result.shots[0].subjects, ['char-linwan']);
   assert.equal(result.shots[0].continuity, '空间：山门前；位置：林晚居中；光线：冷月；道具：断剑在手；情绪：压抑');
   assert.equal(result.shots[0].dialogues[0].text, '我回来了。');
@@ -267,4 +268,16 @@ test('shots 缺失或为空直接返回单条整份层面的问题', () => {
     assert.equal((outcome.ok ? [] : outcome.issues).length, 1);
     assert.equal((outcome.ok ? [] : outcome.issues)[0].shot, 0);
   }
+});
+test('无法从引用 ID 推断名称时，仍保留待补角色且不把镜头画面冒充外观', () => {
+  const payload = valid();
+  const shot = (payload.shots as Record<string, unknown>[])[0];
+  shot.assets = [{ assetId: '守门人', role: 'subject' }];
+  shot.dialogues = [{ speaker: '守门人', text: '站住。', emotion: '平静' }];
+  const outcome = validateStoryboardJson(payload);
+  assert.ok(outcome.ok);
+  assert.deepEqual(outcome.result.assets.find(asset => asset.id === '守门人'), {
+    id: '守门人', kind: 'character', name: '守门人', description: '', lock: '',
+  });
+  assert.equal(outcome.result.shots[0].dialogues[0].speakerId, '守门人');
 });

@@ -36,7 +36,7 @@ try {
   await page.waitForTimeout(1400);
   await page.getByRole('button', { name: '角色设置' }).click();
   await page.waitForTimeout(800);
-  await page.locator('.assets-dialog-table .asset-name').first().click();
+  await page.locator('.episode-asset-grid .asset-name').first().click();
   await page.setInputFiles('.lightbox-info input[type=file]', { name: 'a.png', mimeType: 'image/png', buffer: PNG });
   await page.waitForTimeout(1400);
   // 关掉资产弹窗，回到分镜表（Radix 的 Escape 在文件框聚焦后不生效，直接用关闭按钮）

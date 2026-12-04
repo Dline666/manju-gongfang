@@ -35,12 +35,12 @@ try {
   await page.waitForTimeout(1400);
   await page.getByRole('button', { name: '角色设置' }).click();
   await page.waitForTimeout(800);
-  await page.locator('.assets-dialog-table .asset-name').first().click();
+  await page.locator('.episode-asset-grid .asset-name').first().click();
   await page.setInputFiles('.lightbox-info input[type=file]', { name: 'a.png', mimeType: 'image/png', buffer: PNG });
   await page.waitForTimeout(1500);
   await page.getByRole('button', { name: '返回列表' }).click();
   await page.waitForTimeout(600);
-  const uploadedOk = await page.locator('.assets-dialog-table img.compact-media-image').count();
+  const uploadedOk = await page.locator('.episode-asset-grid .episode-asset-art img').count();
 
   // 模拟浏览器回收：把 IndexedDB 里的图片整条删掉，存档里的 imageId 不动。
   const removed = await page.evaluate(async () => {
@@ -54,9 +54,9 @@ try {
   await page.getByRole('button', { name: '角色设置' }).click();
   await page.waitForTimeout(1200);
 
-  const missingThumb = await page.locator('.assets-dialog-table .asset-thumb-empty.is-missing').count();
+  const missingThumb = await page.locator('.episode-asset-grid .episode-asset-art .asset-image-placeholder.is-missing').count();
   const batchLabel = await page.getByRole('button', { name: /补齐设定图/ }).innerText();
-  await page.locator('.assets-dialog-table .asset-name').first().click();
+  await page.locator('.episode-asset-grid .asset-name').first().click();
   await page.waitForTimeout(700);
   const detailText = (await page.locator('.asset-detail-empty').innerText()).replace(/\s+/g, ' ');
 

@@ -1,6 +1,7 @@
 // 提示词模板的作用域解析：全局模板是默认，作品可以覆盖其中某一步。
 // 规则只有一条：作品覆盖层里「键存在」就归作品管（块可以是空的），
 // 没有的键跟随全局模板，两边都没有就是空（只剩系统自动附带的作品数据）。
+import type { Series } from '../domain/series';
 import type { PromptBlockPlan, PromptConfigV3, PromptKindId, PromptTemplateSet, Project, StyleSpec } from '../domain/types';
 
 /** 只要求「能提供提示词覆盖层」：旧的作品与新的系列都满足。 */
@@ -37,13 +38,16 @@ export function ownsStyle(project: PromptOwner): boolean {
   return !!overrides && 'style' in overrides;
 }
 
-/** 生效的块计划：作品覆盖优先，其次全局，最后空。 */
+/** 共同正文只读一份；每类都先拼共同正文，再拼本类差异。 */
 export function effectivePlan(project: PromptOwner, kind: PromptKindId, global?: PromptTemplateSet): PromptBlockPlan[] {
-  const own = overridesOf(project)?.templates?.[kind];
-  if (own) return visibleBlocks(own.blocks ?? []);
-  const shared = global?.templates?.[kind];
-  if (shared) return visibleBlocks(shared.blocks ?? []);
-  return [];
+  const own = overridesOf(project);
+  const plan = own?.templates?.[kind] ?? global?.templates?.[kind];
+  const common = kind.startsWith('image-') ? effectiveImageCommon(project, global) : undefined;
+  return [...visibleBlocks(common?.blocks ?? []), ...visibleBlocks(plan?.blocks ?? [])];
+}
+
+export function effectiveImageCommon(project: PromptOwner, global?: PromptTemplateSet) {
+  return overridesOf(project)?.imageCommon ?? global?.imageCommon;
 }
 
 /** 生效的风格：作品覆盖优先，其次全局，最后空（系统不预置任何画风文案）。 */
@@ -71,7 +75,10 @@ export function effectiveSkillId(project: PromptOwner, kind: PromptKindId, globa
 export function effectiveTemplateSet(project: PromptOwner, global?: PromptTemplateSet): PromptTemplateSet {
   const overrides = overridesOf(project);
   return {
+    ...global,
+    ...overrides,
     style: effectiveStyle(project, global),
+    builtinSkills: { ...global?.builtinSkills, ...overrides?.builtinSkills },
     templates: { ...(global?.templates ?? {}), ...(overrides?.templates ?? {}) },
   };
 }
@@ -80,19 +87,24 @@ export function effectiveTemplateSet(project: PromptOwner, global?: PromptTempla
  * 分镜页拿到的是「集」，但模板覆盖与风格是「系列」级设置。
  * 集上没有覆盖时不能就这么空着——否则在系列里设的风格和模板，到这一页等于没设，
  * 用户在设置里改完回头看不见任何变化。
- * 集自己的覆盖仍然优先（将来若开放集级覆盖，这条语义不用改）。
+ * 系列指定的规则优先；没有系列覆盖的旧步骤仍可使用历史的集级设置。
  */
-export function withSeriesSetup<T extends PromptOwner & { style: string }>(episode: T, series: PromptOwner & { style?: string }): T {
+export type SeriesPromptContext = Pick<Series, 'dramaMode' | 'sceneLayouts'>;
+type SeriesSetup = PromptOwner & SeriesPromptContext & Pick<Series, 'style' | 'followGlobalVisual'>;
+
+export function withSeriesSetup<T extends PromptOwner & { style: string }>(episode: T, series: SeriesSetup): T & SeriesPromptContext {
   const shared = overridesOf(series);
   const own = overridesOf(episode);
-  const oneLine = (series.style ?? '').trim();
-  if (!shared && !oneLine) return episode;
+  const seriesHasVisual = ownsStyle(series) || !!series.style?.trim();
+  const useEpisodeVisual = !series.followGlobalVisual && !seriesHasVisual;
+  const style = useEpisodeVisual ? episode.style : series.followGlobalVisual ? '' : series.style?.trim() ?? '';
   const overrides: PromptTemplateSet = {
-    ...(shared?.templates || own?.templates ? { templates: { ...(shared?.templates ?? {}), ...(own?.templates ?? {}) } } : {}),
+    ...(shared?.templates || own?.templates ? { templates: { ...(own?.templates ?? {}), ...(shared?.templates ?? {}) } } : {}),
     // 风格整块替换，不做字段级合并：半套系列风格混半套全局字段，出来的画风两边都不像。
-    ...(own && 'style' in own ? { style: own.style } : shared && 'style' in shared ? { style: shared.style } : {}),
-    ...(shared?.skills ? { skills: shared.skills } : {}),
-    ...(shared?.builtinSkills ? { builtinSkills: shared.builtinSkills } : {}),
+    ...(!series.followGlobalVisual && shared && 'style' in shared ? { style: shared.style } : useEpisodeVisual && own && 'style' in own ? { style: own.style } : {}),
+    ...((shared?.imageCommon ?? own?.imageCommon) ? { imageCommon: shared?.imageCommon ?? own?.imageCommon } : {}),
+    ...((shared?.skills ?? own?.skills) ? { skills: shared?.skills ?? own?.skills } : {}),
+    ...(shared?.builtinSkills || own?.builtinSkills ? { builtinSkills: { ...own?.builtinSkills, ...shared?.builtinSkills } } : {}),
   };
-  return { ...episode, style: oneLine || episode.style, promptConfig: { v: 3, overrides } };
+  return { ...episode, style, dramaMode: series.dramaMode, sceneLayouts: series.sceneLayouts, promptConfig: { v: 3, overrides } };
 }

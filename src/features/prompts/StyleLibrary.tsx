@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Download, Plus, Search, Star, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, Field, Modal, downloadBlob } from '../../components/Ui';
@@ -22,7 +22,7 @@ type Row = 'form' | 'genre' | 'era' | 'other';
  *    写死总数时，选了「真人」还显示「2D动漫 3」，点进去却是空的。
  * 3. 收藏与自建只写 localStorage，内置风格是常量：出厂那份永远干净。
  */
-export default function StyleLibrary({ value, disabled, onPatch, onPick, onSave, onCancel, hint, title = '风格设定', compact = false, saveLabel = '保存风格' }: {
+export default function StyleLibrary({ value, disabled, onPatch, onPick, onSave, onCancel, hint, title = '风格设定', compact = false, saveLabel = '保存风格', saveDisabled = disabled, beforeActions }:{
   value: StyleSpec;
   disabled: boolean;
   onPatch: (patch: StyleSpec) => void;
@@ -34,6 +34,8 @@ export default function StyleLibrary({ value, disabled, onPatch, onPick, onSave,
   /** 弹窗里用：卡片墙两列、字段区可折叠，免得把固定尺寸的窗子撑开。 */
   compact?: boolean;
   saveLabel?: string;
+  saveDisabled?: boolean;
+  beforeActions?: ReactNode;
 }) {
   const [stored, setStored] = useState<StoredLibrary>(() => loadLibrary());
   const [favoriteOnly, setFavoriteOnly] = useState(false);
@@ -216,9 +218,10 @@ export default function StyleLibrary({ value, disabled, onPatch, onPick, onSave,
     </Field>
     {hint && <p className="small muted">{hint}</p>}
 
+    {beforeActions}
     <div className="row end style-actions">
       <Button variant="secondary" onClick={onCancel}>取消</Button>
-      <Button className="style-save-primary" onClick={onSave} disabled={disabled}>{saveLabel}</Button>
+      <Button className="style-save-primary" onClick={onSave} disabled={saveDisabled}>{saveLabel}</Button>
     </div>
 
     <Modal open={creating} onClose={() => setCreating(false)} title="新增风格" description="用当前表单里的五个字段建一条自定义风格；名字必填，建好会进「我的收藏」。">

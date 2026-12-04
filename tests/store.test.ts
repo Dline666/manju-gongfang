@@ -315,3 +315,36 @@ test('applyImportedStoryboard 写入镜头资产并标记已就绪', () => {
   assert.equal(stored.title, '雪夜归人');
   assert.equal(stored.name, '雪夜归人', '集标题同步到 name，面包屑与导出文件名都用它');
 });
+test('空间布局和绑定能存档；覆盖导入只保留有效的同 ID 场景绑定', () => {
+  const series = store.createSeries('布局覆盖导入');
+  const episodeId = series.episodes[0].id;
+  const scene = { id: 'scene-a', kind: 'scene' as const, name: '审讯室', description: '窗边有桌子', lock: '窗边有桌子' };
+  const layout = { id: 'layout-a', name: '审讯室布局', text: '门在窗的对面' };
+  const wrongScene = { ...scene, id: 'not-matching', sceneLayoutId: 'missing-layout' };
+  store.updateSeries(series.id, { dramaMode: '真人悬疑', followGlobalVisual: true, sceneLayouts: [layout] });
+  store.updateEpisode(series.id, episodeId, { assets: [{ ...scene, sceneLayoutId: layout.id }, wrongScene] });
+  const shot = { ...makeShot(1), assetIds: [scene.id], sceneAssetId: scene.id };
+  store.applyImportedStoryboard(series.id, episodeId, { shots: [shot], assets: [{ ...scene, name: '警局审讯室' }, { ...scene, id: 'new-same-name' }, { ...scene, id: wrongScene.id }], storyboardJson: '{}' });
+  const parsed = savedStudioSchemaV2.parse(saved()).series.find(item => item.id === series.id)!;
+  assert.equal(parsed.dramaMode, '真人悬疑');
+  assert.equal(parsed.followGlobalVisual, true);
+  assert.deepEqual(parsed.sceneLayouts, [layout]);
+  assert.equal(parsed.episodes[0].shots[0].sceneAssetId, scene.id);
+  assert.deepEqual(parsed.episodes[0].assets.map(asset => asset.sceneLayoutId), [layout.id, undefined, undefined]);
+});
+
+test('导入的待补角色通过存档解析后仍保留资产、出场引用和台词关联', () => {
+  const series = store.createSeries('分镜导入');
+  const episodeId = series.episodes[0].id;
+  const asset = { id: 'char-extra', kind: 'character' as const, name: '伙计', description: '', lock: '' };
+  const shot = { ...makeShot(1), assetIds: [asset.id], dialogues: [{ id: 'd1', speakerId: asset.id, speaker: asset.name, text: '来了。' }] };
+  const payload = { shots: [shot], assets: [asset], storyboardJson: '{"shots":[{}]}' };
+  assert.equal(store.applyImportedStoryboard(series.id, 'deleted', payload), false);
+  assert.equal(store.applyImportedStoryboard(series.id, episodeId, payload), true);
+  const parsed = savedStudioSchemaV2.parse(saved());
+  const episode = parsed.series.find(item => item.id === series.id)!.episodes[0];
+  const hydrated = store.dropPlaceholderCharacters(episode);
+  assert.deepEqual(hydrated.assets, [asset]);
+  assert.deepEqual(hydrated.shots[0].assetIds, [asset.id]);
+  assert.equal(hydrated.shots[0].dialogues[0].speakerId, asset.id);
+});

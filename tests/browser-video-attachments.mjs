@@ -1,6 +1,7 @@
 // 生成视频时到底有没有把资产图发出去：拦 action=video-create 数一下 images。
 // 之前 shot.references 恒为空，请求里一张图都没有，而界面上明明挂着资产。
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
+import assert from 'node:assert/strict';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 const CHAIN = ['s1', 's2', 's3', 's4', 's5'];
@@ -25,6 +26,7 @@ const images = [];
 try {
   const page = await browser.newPage({ viewport: { width: 1600, height: 950 } });
   page.on('pageerror', e => errors.push(e.message));
+  await page.route('**/functions/v1/app?action=video-status', route => route.fulfill({ json: { ok: true, data: { status: 'running' } } }));
   await page.route('**/functions/v1/app?action=image', async route => {
     images.push(1);
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data: { base64: PNG.toString('base64'), mime: 'image/png' } }) });
@@ -86,11 +88,27 @@ try {
   const detail = await page.locator('.shot-row').first().getByRole('button', { name: /附件明细/ }).click().then(() => page.locator('.attachment-list').first().innerText());
   await page.waitForTimeout(300);
 
-  // 只生成第 1 镜
+  // 第二镜时长不合规时，整批不得发送任何请求。
+  const duration = page.getByRole('spinbutton', { name: '第2镜时长' });
+  await duration.fill('10.5');
+  await duration.press('Tab');
+  await page.getByRole('button', { name: /批量生成/ }).click();
+  const confirm = page.getByRole('dialog', { name: '确认生成视频' });
+  await expect(confirm.getByText(/当前 10.5 秒/)).toBeVisible();
+  await expect(confirm.getByRole('button', { name: '确认并开始生成' })).toBeDisabled();
+  assert.equal(videos.length, 0);
+  await confirm.getByRole('button', { name: '取消' }).click();
+  await duration.fill('10');
+  await duration.press('Tab');
+
+  // 只生成第一镜，确认稿与实际请求必须逐字相等。
   await page.locator('.shot-row').first().getByRole('button', { name: /生成视频|重新生成视频/ }).click();
-  await page.waitForTimeout(600);
-  await page.getByRole('button', { name: '确认并开始生成' }).click();
-  await page.waitForTimeout(2500);
+  await confirm.getByText('查看本镜最终提示词').click();
+  await confirm.getByLabel('本次补充').fill('抬眼前停半秒。');
+  const finalPrompt = await confirm.getByLabel('实际发送的提示词').inputValue();
+  await confirm.getByRole('button', { name: '确认并开始生成' }).click();
+  await expect.poll(() => videos.length).toBe(1);
+  assert.equal(videos[0].prompt, finalPrompt);
 
   const sent = videos.at(-1) ?? {};
   const sentImages = Array.isArray(sent.images) ? sent.images : [];

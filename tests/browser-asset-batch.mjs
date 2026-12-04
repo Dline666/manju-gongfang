@@ -56,7 +56,7 @@ try {
   await page.waitForTimeout(800);
 
   // 先给阿青传一张，验证批量不会重做已有图的资产（那等于重复扣费）。
-  await page.locator('.assets-dialog-table .asset-name').first().click();
+  await page.locator('.episode-asset-grid .asset-name').first().click();
   await page.setInputFiles('.lightbox-info input[type=file]', { name: 'a.png', mimeType: 'image/png', buffer: PNG });
   await page.waitForTimeout(1400);
   await page.getByRole('button', { name: '返回列表' }).click();

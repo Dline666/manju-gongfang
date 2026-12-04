@@ -1,5 +1,6 @@
 // Stateless BYOK: credentials live only in this request, never in env, logs or storage.
 // No SDKs/dependencies: index.ts remains the Deno.serve entry point.
+import { CHAT_PROMPT_LIMIT, GENERATION_BODY_LIMIT, VIDEO_ATTACHMENT_LIMIT, VIDEO_IMAGE_MIME, VIDEO_PROMPT_LIMIT, validVideoDuration, validVideoImageRole, validVideoImageRoles, type VideoImageRole } from "./generationRules.ts";
 type ObjectValue = Record<string, unknown>;
 type VideoProvider = "seedance" | "minimax";
 type VideoResult = {
@@ -15,7 +16,7 @@ type Dependencies = {
 };
 
 const MiB = 1024 * 1024;
-export const LIMITS = Object.freeze({ body: 16 * MiB, json: 2 * MiB, image: 32 * MiB, audio: 24 * MiB, video: 128 * MiB });
+export const LIMITS = Object.freeze({ body: GENERATION_BODY_LIMIT, json: 2 * MiB, image: 32 * MiB, audio: 24 * MiB, video: 128 * MiB });
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
 const ENDPOINTS = {
   gemini: "https://generativelanguage.googleapis.com/v1beta/interactions",
@@ -509,6 +510,10 @@ function openAiDelta(value: ObjectValue): string | undefined {
   if (typeof delta.text === "string") return delta.text;
   return "";
 }
+function chatFinishReason(value: ObjectValue): string | undefined {
+  const choice = Array.isArray(value.choices) ? value.choices[0] : undefined;
+  return isObject(choice) && typeof choice.finish_reason === "string" ? choice.finish_reason : undefined;
+}
 /** 流内错误统一成前端认识的码：额度、鉴权、限流、内容策略各有各的说法。 */
 function streamError(value: unknown): string {
   const message = typeof value === "string" ? value : isObject(value) && typeof value.message === "string" ? value.message : "";
@@ -538,24 +543,21 @@ function publicUrl(value: unknown): URL | undefined {
     return url;
   } catch { return; }
 }
-function images(value: unknown): { url: string; role: string }[] {
-  requireValue(Array.isArray(value) && value.length <= 9, "invalid_images");
+function images(value: unknown): { url: string; role: VideoImageRole }[] {
+  requireValue(Array.isArray(value) && value.length <= VIDEO_ATTACHMENT_LIMIT, "invalid_images");
   const result = value.map((item) => {
     const image = object(item, "invalid_images");
     fields(image, ["url", "role"]);
-    requireValue(["reference_image", "first_frame", "last_frame"].includes(String(image.role)), "invalid_images");
+    requireValue(validVideoImageRole(image.role), "invalid_images");
     const url = text(image.url, LIMITS.body, "invalid_images");
     if (url.startsWith("data:")) {
-      const match = /^data:image\/(png|jpeg|jpg|webp|heic|heif);base64,/.exec(url);
-      requireValue(match, "invalid_images");
+      const match = /^data:([^;]+);base64,/.exec(url);
+      requireValue(match && VIDEO_IMAGE_MIME.test(match[1]), "invalid_images");
       base64(url.slice(match[0].length), LIMITS.body, "invalid_images", 400);
     } else requireValue(publicUrl(url), "invalid_images");
-    return { url, role: image.role as string };
+    return { url, role: image.role };
   });
-  const first = result.filter((image) => image.role === "first_frame").length;
-  const last = result.filter((image) => image.role === "last_frame").length;
-  const refs = result.filter((image) => image.role === "reference_image").length;
-  requireValue(first <= 1 && last <= 1 && (!last || first === 1) && !(refs && (first || last)), "invalid_images");
+  requireValue(validVideoImageRoles(result.map(image => image.role)), "invalid_images");
   return result;
 }
 /**
@@ -877,11 +879,12 @@ export function createHandler(dependencies: Dependencies = {}) {
     let response: Response | undefined;
     try {
       bump(timeouts.firstByte);
-      response = await fetcher(url, {
+      response = await Promise.race([gate!.promise, fetcher(url, {
         method: "POST", redirect: "manual", credentials: "omit", cache: "no-store", signal: controller.signal,
         headers: { "Content-Type": "application/json", Accept: "text/event-stream", Authorization: `Bearer ${key}`, ...(options.headers ?? {}) },
         body: JSON.stringify({ ...options.body, stream: true }),
-      });
+      })]);
+      if (timer !== undefined) clearTimeout(timer);
       if (!response.ok) {
         // 还没开始流就失败：把服务商原文带回去，别一律说成「结果未知」。
         // 这里也不能借 request.signal：Deno 下它可能在响应送达时已经 abort，读详情会直接失败。
@@ -927,15 +930,15 @@ export function createHandler(dependencies: Dependencies = {}) {
    */
   function chatSse(upstream: Awaited<ReturnType<typeof upstreamStream>>): Response {
     const encoder = new TextEncoder();
+    let closed = false;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     const body = new ReadableStream<Uint8Array>({
       async start(controller) {
-        let closed = false;
         const send = (payload: unknown) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
         const finish = () => { if (closed) return; closed = true; send({ done: true }); controller.close(); };
         const fail = (code: string, detail?: string) => {
           if (closed) return; closed = true; send({ error: code, ...(detail ? { detail } : {}) }); controller.close();
         };
-        let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
         try {
           // 有的中转站嘴上说 stream、实际回一整段 JSON：当成一次性增量，别报错。
           // 这条分支必须在取 reader 之前判断，否则 body 已被锁住，再读会抛「已锁定」。
@@ -946,8 +949,11 @@ export function createHandler(dependencies: Dependencies = {}) {
             try { bytes = await readBytes(upstream.response.body, upstream.response.headers, LIMITS.json, scope, new Fault("upstream_too_large", 502)); }
             finally { scope.dispose(); }
             const data = object(parseJson(bytes, "invalid_chat", 502), "invalid_chat", 502);
+            const reason = chatFinishReason(data);
+            if (reason && reason !== "stop") { fail("chat_output_incomplete"); return; }
             const whole = openAiDelta(data);
             if (!whole) { fail("invalid_chat"); return; }
+            if (closed) return;
             send({ delta: whole });
             finish();
             return;
@@ -957,10 +963,12 @@ export function createHandler(dependencies: Dependencies = {}) {
           const decoder = new TextDecoder();
           let buffer = "";
           let bytes = 0;
+          let stopped = false;
           while (true) {
             // reader.read() 不受 AbortSignal 约束：上游一声不响地挂着时，
             // 光靠 controller.abort() 是叫不醒它的，必须让「超时」和「读」赛跑。
             const { done, value } = await upstream.wait(reader.read());
+            if (closed) return;
             if (done) break;
             upstream.reset();
             buffer += decoder.decode(value, { stream: true });
@@ -979,6 +987,9 @@ export function createHandler(dependencies: Dependencies = {}) {
               const piece = object(chunk, "invalid_chat", 502);
               // 上游把错误塞进流里（额度不足、内容策略拦截）：别当空正文静默结束。
               if (piece.error) { fail(streamError(piece.error)); return; }
+              const reason = chatFinishReason(piece);
+              if (reason && reason !== "stop") { fail("chat_output_incomplete"); return; }
+              if (reason === "stop") stopped = true;
               const delta = openAiDelta(piece);
               if (!delta) continue;
               bytes += encoder.encode(delta).byteLength;
@@ -987,8 +998,8 @@ export function createHandler(dependencies: Dependencies = {}) {
               send({ delta });
             }
           }
-          // 读完却没有 [DONE]：多数上游仍算正常结束，按完成收尾，不误报付费状态。
-          finish();
+          if (stopped) finish();
+          else fail("chat_output_incomplete");
         } catch (error) {
           const fault = error instanceof Fault ? error : new Fault(upstream.timedOut() ? "endpoint_timeout" : "invalid_chat", 502);
           fail(fault.code, fault.detail);
@@ -997,7 +1008,12 @@ export function createHandler(dependencies: Dependencies = {}) {
           void reader?.cancel().catch(() => {});
         }
       },
-      cancel() { upstream.dispose(); cancelBody(upstream.response.body ?? null); },
+      cancel() {
+        closed = true;
+        upstream.dispose();
+        if (reader) void reader.cancel().catch(() => {});
+        else cancelBody(upstream.response.body ?? null);
+      },
     });
     // 一旦开始流，HTTP 状态已经发出；错误只能写在流里。这里只保证不缓存、不被网关缓冲。
     return new Response(body, { status: 200, headers: { ...HEADERS, "Content-Type": "text/event-stream; charset=utf-8", "X-Accel-Buffering": "no" } });
@@ -1042,7 +1058,8 @@ export function createHandler(dependencies: Dependencies = {}) {
         // 三个聊天 Skill 里有两个输出自然语言（小说、剧本），只有分镜 JSON 那份才是 JSON。
         // 这里不注入固定 system instruction——Skill 全文由前端拼进 prompt，用户说了算。
         requireValue(provider === "gemini" || provider === "deepseek" || provider === "openai-compatible", "invalid_provider");
-        const prompt = text(input.prompt, 64_000, "invalid_prompt");
+        requireValue(typeof input.prompt !== "string" || input.prompt.length <= CHAT_PROMPT_LIMIT, "chat_prompt_too_long");
+        const prompt = text(input.prompt, CHAT_PROMPT_LIMIT, "invalid_prompt");
         if (provider === "gemini") {
           // Gemini 走的是 interactions 接口（steps/model_output），不是 OpenAI 的 choices/delta。
           // 没有可依据的流式格式就不猜：保持一次性返回，前端按「整段到达」处理。
@@ -1052,6 +1069,7 @@ export function createHandler(dependencies: Dependencies = {}) {
             input: prompt, store: false, stream: false,
             response_format: { type: "text", mime_type: "text/plain" },
           } });
+          requireValue(data.status === "completed", "chat_output_incomplete", 502);
           return json({ text: geminiText(data, "invalid_chat") });
         }
         const url = provider === "deepseek" ? ENDPOINTS.deepseek : `${await safeBaseUrl(input.baseUrl)}/chat/completions`;
@@ -1208,14 +1226,13 @@ export function createHandler(dependencies: Dependencies = {}) {
       requireValue(provider === "seedance" || provider === "minimax", "invalid_provider");
       if (action === "video-create") {
         const duration = input.duration;
-        requireValue(typeof duration === "number" && Number.isInteger(duration) && duration >= 4 && duration <= 15, "invalid_duration");
-        const references = images(input.images);
         const selectedModel = provider === "seedance"
           ? model(input.model, "doubao-seedance-2-0-fast-260128", /^(?:doubao-seedance-|ep-)[A-Za-z0-9._-]+$/)
           : model(input.model, "MiniMax-H3", /^MiniMax-H3(?:-Highspeed|-Lite|-Max)?$/);
-        requireValue(selectedModel !== "MiniMax-H3-Max" || duration >= 5, "invalid_duration");
+        requireValue(validVideoDuration(duration, selectedModel), "invalid_duration");
+        const references = images(input.images);
         const content = [
-          { type: "text", text: text(input.prompt, 7000, "invalid_prompt") },
+          { type: "text", text: text(input.prompt, VIDEO_PROMPT_LIMIT, "invalid_prompt") },
           ...references.map((image) => ({ type: "image_url", image_url: { url: image.url }, role: image.role })),
         ];
         const data = await upstream(request, ENDPOINTS[provider], key, { paid: true, body: {

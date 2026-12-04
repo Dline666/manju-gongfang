@@ -38,7 +38,7 @@ try {
   await page.getByRole('button', { name: '角色设置' }).click();
   await page.waitForTimeout(800);
 
-  const rowsBefore = await page.locator('.assets-dialog-table .asset-row').count();
+  const rowsBefore = await page.locator('.episode-asset-grid .episode-asset-card').count();
   const baseDeleteButtons = await page.getByRole('button', { name: '删除「阿青」' }).count();
 
   // 新增一个形态，并给它传一张图（要验证「撤销后图还在」）
@@ -55,7 +55,7 @@ try {
     const series = JSON.parse(localStorage.getItem('manju-studio-v1')).series[0];
     return series.episodes[0].assets.find(asset => asset.name === '阿青 · 新形态')?.imageId;
   });
-  const rowsAfterAdd = await page.locator('.assets-dialog-table .asset-row').count();
+  const rowsAfterAdd = await page.locator('.episode-asset-grid .episode-asset-card').count();
   const formDeleteButtons = await page.getByRole('button', { name: '删除「阿青 · 新形态」' }).count();
 
   const readMedia = id => page.evaluate(async mediaId => new Promise(resolve => {
@@ -74,13 +74,13 @@ try {
   const confirmText = (await page.getByRole('dialog').last().innerText()).replace(/\s+/g, ' ');
   await page.getByRole('button', { name: '删除', exact: true }).click();
   await page.waitForTimeout(800);
-  const rowsAfterDelete = await page.locator('.assets-dialog-table .asset-row').count();
+  const rowsAfterDelete = await page.locator('.episode-asset-grid .episode-asset-card').count();
   await page.getByRole('button', { name: '撤销' }).first().click();
   await page.waitForTimeout(900);
-  const rowsAfterUndo = await page.locator('.assets-dialog-table .asset-row').count();
+  const rowsAfterUndo = await page.locator('.episode-asset-grid .episode-asset-card').count();
   const dialogStillOpen = await page.getByRole('dialog').filter({ hasText: '角色 / 场景 / 道具设置' }).count();
   const imageAfterUndo = await readMedia(formImageId);
-  const thumbAfterUndo = await page.locator('.assets-dialog-table .asset-row.is-form .asset-table-thumb img').count();
+  const thumbAfterUndo = await page.locator('.episode-asset-grid .episode-asset-card.is-form .episode-asset-art img').count();
 
   // 第二次删除：不撤销，等清理窗口过去，图要真的被删掉
   await page.getByRole('button', { name: '删除「阿青 · 新形态」' }).first().click();

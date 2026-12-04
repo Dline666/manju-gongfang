@@ -1,6 +1,6 @@
-// 资产表的「形态」与「参考图」两列。
+// 资产卡片的形态分组与参考图。
 // 形态：名字写成「角色 · 形态」即归到同一角色下，可展开收起、可新增形态。
-// 参考图：把有图的缩略图拖到另一行的参考图格即挂载，可清除。
+// 参考图：把有图的设定图拖到另一张卡片的参考图区域即挂载，可清除。
 import { chromium } from '@playwright/test';
 import assert from 'node:assert/strict';
 
@@ -50,12 +50,12 @@ try {
   await page.waitForTimeout(900);
 
   // —— 形态分组：默认展开 ——
-  const readRows = () => page.evaluate(() => [...document.querySelectorAll('.assets-dialog-table tbody .asset-row')].map(tr => ({
+  const readRows = () => page.evaluate(() => [...document.querySelectorAll('.episode-asset-grid .episode-asset-card')].map(tr => ({
     form: tr.querySelector('.asset-form .tag')?.textContent,
     name: tr.querySelector('.asset-name')?.textContent,
     isForm: tr.classList.contains('is-form'),
     hasToggle: Boolean(tr.querySelector('.form-toggle')),
-    actions: tr.querySelectorAll('.asset-row-actions button').length,
+    actions: tr.querySelectorAll('.episode-asset-actions button').length,
   })));
   let rows = await readRows();
   assert.equal(rows.length, 3, '有形态的基础资产默认展开，应有 3 行');
@@ -95,7 +95,7 @@ try {
   results.push({ step: 'add-form', name: added.name });
 
   // —— 参考图：先把阿青的设定图传上去 ——
-  await page.locator('.assets-dialog-table .asset-name').first().click();
+  await page.locator('.episode-asset-grid .asset-name').first().click();
   await page.waitForTimeout(600);
   await page.setInputFiles('.lightbox-info input[type=file]', { name: 'a.png', mimeType: 'image/png', buffer: PNG });
   await page.waitForTimeout(1600);
@@ -105,17 +105,17 @@ try {
   await page.waitForTimeout(600);
 
   // 只有带图的缩略图可拖
-  const dragState = await page.evaluate(() => [...document.querySelectorAll('.assets-dialog-table tbody .asset-table-thumb')].map(el => el.getAttribute('draggable')));
+  const dragState = await page.evaluate(() => [...document.querySelectorAll('.episode-asset-grid .episode-asset-art')].map(el => el.getAttribute('draggable')));
   assert.equal(dragState[0], 'true', '有图的缩略图应可拖');
   assert.equal(dragState[1], 'false', '没图的缩略图不该可拖');
 
   // 拖到「老剑师」那一行的参考图格
   const targetIndex = (await readRows()).findIndex(row => row.name === '老剑师');
-  await page.dragAndDrop(`.assets-dialog-table tbody .asset-table-thumb >> nth=0`, `.assets-dialog-table tbody .asset-reference-drop >> nth=${targetIndex}`);
+  await page.dragAndDrop(`.episode-asset-grid .episode-asset-art >> nth=0`, `.episode-asset-grid .asset-reference-drop >> nth=${targetIndex}`);
   await page.waitForTimeout(1200);
   const mounted = await page.evaluate((index) => {
     const s = JSON.parse(localStorage.getItem('manju-studio-v1')).series[0];
-    const cells = [...document.querySelectorAll('.assets-dialog-table tbody .asset-reference-drop')];
+    const cells = [...document.querySelectorAll('.episode-asset-grid .asset-reference-drop')];
     const cell = cells[index];
     return {
       ref: s.episodes[0].assets.find(a => a.name === '老剑师')?.referenceAssetId ?? 'unset',
@@ -133,7 +133,7 @@ try {
 
   // 形态自动沿用基础形态的设定图：阿青传了图后，「阿青 · 战损」的参考图格应该自己就有。
   const inherited = await page.evaluate(() => {
-    const rows = [...document.querySelectorAll('.assets-dialog-table tbody .asset-row')];
+    const rows = [...document.querySelectorAll('.episode-asset-grid .episode-asset-card')];
     const formRow = rows.find(row => row.querySelector('.asset-form .tag')?.textContent === '战损');
     const cell = formRow?.querySelector('.asset-reference-drop');
     return { hasImage: Boolean(cell?.querySelector('img')), label: cell?.getAttribute('aria-label') };
@@ -142,7 +142,7 @@ try {
   assert.match(inherited.label, /来自「阿青」/, `形态的参考图来源应写成基础形态：${ inherited.label }`);
 
   // 清除：只清「老剑师」那一格（「阿青 · 战损」那格是继承来的，不该被顺手清掉）
-  const clearTargets = await page.evaluate(() => [...document.querySelectorAll('.assets-dialog-table tbody .asset-reference-clear')].map(el => el.getAttribute('aria-label')));
+  const clearTargets = await page.evaluate(() => [...document.querySelectorAll('.episode-asset-grid .asset-reference-clear')].map(el => el.getAttribute('aria-label')));
   assert.ok(clearTargets.some(label => /清除老剑师/.test(label)), `应有针对老剑师的清除按钮：${JSON.stringify(clearTargets)}`);
   await page.getByRole('button', { name: '清除老剑师的参考图' }).click();
   await page.waitForTimeout(900);
@@ -151,7 +151,7 @@ try {
     return {
       refs: s.episodes[0].assets.map(a => ({ name: a.name, ref: a.referenceAssetId ?? 'unset' })),
       lightbox: Boolean(document.querySelector('.lightbox')),
-      remainingClears: [...document.querySelectorAll('.assets-dialog-table tbody .asset-reference-clear')].map(el => el.getAttribute('aria-label')),
+      remainingClears: [...document.querySelectorAll('.episode-asset-grid .asset-reference-clear')].map(el => el.getAttribute('aria-label')),
     };
   });
   assert.equal(cleared.lightbox, false, '点清除不该跳到详情');

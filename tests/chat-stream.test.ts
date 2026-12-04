@@ -66,13 +66,13 @@ test("chat 流式：流内夹错误对象时映射成前端认识的码，不静
   assert.ok(!result.some(item => item.done), "出错时不能再发 done");
 });
 
-test("chat 流式：没有 [DONE] 但流正常结束，按完成处理", async () => {
+test("chat 流式：没有 [DONE] 或 stop 时，正常断开也不能当作完成", async () => {
   const handle = createHandler({ fetch: async () => sse([
     'data: {"choices":[{"delta":{"content":"半句"}}]}\n\n',
   ]) });
   const result = await events(await handle(chat()));
   assert.deepEqual(result.filter(item => item.delta).map(item => item.delta), ["半句"]);
-  assert.deepEqual(result.at(-1), { done: true });
+  assert.deepEqual(result.at(-1), { error: "chat_output_incomplete" });
 });
 
 test("chat 流式：上游 4xx/5xx 在开流前就失败，仍然返回结构化错误而不是 200", async () => {
@@ -85,13 +85,14 @@ test("chat 流式：上游 4xx/5xx 在开流前就失败，仍然返回结构化
 });
 
 test("chat 流式：首块超时按 endpoint_timeout 报，而不是「结果未知、别重复付费」", async () => {
-  // 永远不返回 body 的流：首块等不到。
+  // 上游迟迟不返回响应头：触发首块超时。
   const handle = createHandler({
     timeouts: { firstByte: 5 },
-    fetch: async () => new Response(new ReadableStream({ start() {} }), { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    fetch: async () => new Promise<Response>(() => {}),
   });
-  const result = await events(await handle(chat()));
-  assert.equal(result.at(-1)?.error, "endpoint_timeout");
+  const response = await handle(chat());
+  assert.equal(response.status, 504);
+  assert.equal((await response.json()).error, "endpoint_timeout");
 });
 
 test("chat 流式：中途停住超过空闲上限才断，写得慢但一直在写不会被砍", async () => {
@@ -183,4 +184,13 @@ test("chat 流式：Gemini 那条通道保持一次性返回，前端会按 JSON
   assert.doesNotMatch(response.headers.get("content-type") ?? "", /event-stream/);
   const body = await response.json();
   assert.equal(body.data.text, "小说正文");
+});
+
+test("chat 流式：明确的长度截断不会被后面的 [DONE] 标成成功", async () => {
+  const handle = createHandler({ fetch: async () => sse([
+    'data: {"choices":[{"delta":{"content":"未完成"}}]}\n\n',
+    'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n',
+    'data: [DONE]\n\n',
+  ]) });
+  assert.deepEqual(await events(await handle(chat())), [{ delta: "未完成" }, { error: "chat_output_incomplete" }]);
 });

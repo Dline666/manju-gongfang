@@ -1,5 +1,5 @@
 // 参考图必须真的进入生图请求。
-// 只验证「显示」不够：一张挂在表格里、却从没上传给模型的图，等于给用户一个假承诺。
+// 只验证「显示」不够：一张挂在资产卡片上、却从没上传给模型的图，等于给用户一个假承诺。
 // 这里把 /functions/v1/app?action=image 截住，检查请求体里有没有 reference。
 import { chromium } from '@playwright/test';
 import assert from 'node:assert/strict';
@@ -59,14 +59,14 @@ try {
   await page.getByRole('button', { name: '角色设置' }).click();
   await page.waitForTimeout(900);
 
-  // 给阿青传图，再把老剑师的参考图挂到阿青
-  await page.locator('.assets-dialog-table .asset-name').first().click();
+  // 给阿青传图，再把阿青的设定图挂为老剑师的参考图
+  await page.locator('.episode-asset-grid .asset-name').first().click();
   await page.waitForTimeout(600);
   await page.setInputFiles('.lightbox-info input[type=file]', { name: 'a.png', mimeType: 'image/png', buffer: PNG });
   await page.waitForTimeout(1600);
   await page.getByRole('button', { name: '返回列表' }).click();
   await page.waitForTimeout(600);
-  await page.dragAndDrop('.assets-dialog-table tbody .asset-table-thumb >> nth=0', '.assets-dialog-table tbody .asset-reference-drop >> nth=1');
+  await page.dragAndDrop('.episode-asset-grid .episode-asset-art >> nth=0', '.episode-asset-grid .asset-reference-drop >> nth=1');
   await page.waitForTimeout(1200);
 
   // 生成老剑师的设定图，看请求体
