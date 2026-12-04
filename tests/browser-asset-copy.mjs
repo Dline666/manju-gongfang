@@ -1,4 +1,4 @@
-// 资产图可复制：验证点列表行的复制按钮后，剪贴板里真的是一张 PNG，而不是只有一句提示。
+// 资产图可复制：验证点资产卡片上的复制按钮后，剪贴板里真的是一张 PNG，而不是只有一句提示。
 import { chromium } from '@playwright/test';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
@@ -43,7 +43,7 @@ try {
   const copyButtonsBefore = await page.getByRole('button', { name: /^复制.+图片$/ }).count();
 
   // 给阿青传一张图
-  await page.locator('.assets-dialog-table .asset-name').first().click();
+  await page.locator('.episode-asset-grid .asset-name').first().click();
   await page.setInputFiles('.lightbox-info input[type=file]', { name: 'a.png', mimeType: 'image/png', buffer: PNG });
   await page.waitForTimeout(1400);
   await page.getByRole('button', { name: '返回列表' }).click();

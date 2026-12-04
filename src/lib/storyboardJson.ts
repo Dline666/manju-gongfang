@@ -210,7 +210,7 @@ export function validateStoryboardJson(input: unknown, options: { screenplay?: s
       if (!registry.has(assetId)) {
         unknownAssetIds.add(assetId);
         filledAssets.add(assetId);
-        registry.set(assetId, inferAsset(assetId, raw, scene));
+        registry.set(assetId, inferAsset(assetId, scene));
       }
       usedIds.add(assetId);
       if (!assetIds.includes(assetId)) assetIds.push(assetId);
@@ -247,6 +247,7 @@ export function validateStoryboardJson(input: unknown, options: { screenplay?: s
       ...(subjects.length ? { subjects } : {}),
       ...(text(raw.title).trim() ? { title: text(raw.title).trim() } : {}),
       ...(scene ? { scene } : {}),
+      ...(sceneId ? { sceneAssetId: sceneId } : {}),
       cameraHint: '',
       // endState 是给视频提示词用的连续性锁；存成一段结构化文本，不引入新字段。
       ...(hasEndState(endState) ? { continuity: formatEndState(endState) } : {}),
@@ -323,18 +324,18 @@ function formatEndState(value: Record<string, unknown>): string {
  * 只推断得出品类，不编造长相：描述留空并标记「待补齐」，
  * 这样用户能立刻在剧集资产模块里补写固定描述，而不是被一段假描述锁死。
  */
-function inferAsset(assetId: string, shot: Record<string, unknown>, scene: string): StoryboardJsonAsset {
+function inferAsset(assetId: string, scene: string): StoryboardJsonAsset {
   const lower = assetId.toLowerCase();
   if (lower.startsWith('char') || lower.startsWith('person') || lower.startsWith('role')) {
-    return { assetId, kind: 'character', name: assetId.replace(/^char[-_]?/i, '') || assetId, description: '' };
+    return { assetId, kind: 'character', name: assetId.replace(/^(?:char|person|role)[-_]?/i, '') || assetId, description: '' };
   }
   if (lower.startsWith('scene')) return { assetId, kind: 'scene', name: scene || assetId, description: scene };
-  if (lower.startsWith('prop') || lower.startsWith('item')) return { assetId, kind: 'prop', name: assetId.replace(/^prop[-_]?/i, '') || assetId, description: '' };
-  return { assetId, kind: 'character', name: assetId, description: text(shot.visual).trim() };
+  if (lower.startsWith('prop') || lower.startsWith('item')) return { assetId, kind: 'prop', name: assetId.replace(/^(?:prop|item)[-_]?/i, '') || assetId, description: '' };
+  return { assetId, kind: 'character', name: assetId, description: '' };
 }
 
 /** 中文台词时长估算：与 screenplay 的语速表一致。 */
-function estimateSpeechSeconds(textValue: string): number {
+export function estimateSpeechSeconds(textValue: string): number {
   const length = textValue.replace(/[，。！？、；：""''「」…—·]/g, '').length;
   if (length <= 0) return 0;
   if (length <= 5) return 1;

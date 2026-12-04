@@ -31,6 +31,8 @@ export interface Episode extends Project {
   legacySpec?: boolean;
 }
 
+export interface SceneLayout { id: string; name: string; text: string }
+
 export interface Series {
   id: string;
   name: string;
@@ -43,6 +45,10 @@ export interface Series {
   episodes: Episode[];
   /** 系列级视觉风格（StyleSpec 的字符串形态），不填则用全局默认。 */
   style?: string;
+  dramaMode?: string;
+  /** 显式跟随全局时，不再回退到旧的集级风格。 */
+  followGlobalVisual?: boolean;
+  sceneLayouts?: SceneLayout[];
   /**
    * 系列级提示词模板覆盖层，对应「全局与按系列两级作用域」里的系列那一级。
    * 没有的键跟随全局；不复制全局全文。

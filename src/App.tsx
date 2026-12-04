@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
-import { Clapperboard, FileText, FolderOpen, HardDrive, MessagesSquare, Settings2, ChevronRight, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Clapperboard, FileText, FolderOpen, HardDrive, Images, MessagesSquare, Settings2, ChevronRight, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { Toaster } from 'sonner';
 import { SidebarProvider, Sidebar, SidebarContent, SidebarHeader, SidebarFooter, SidebarTrigger, useSidebar } from '@/components/ui/sidebar';
 import { useStudio, selectSeries, selectEpisode } from './store/studio';
@@ -7,6 +7,8 @@ import { findEpisode } from './domain/series';
 import { useJobs } from './store/jobs';
 import ProjectsPage from './features/projects/ProjectsPage';
 import SeriesPage from './features/projects/SeriesPage';
+import SeriesAssetsPage from './features/projects/SeriesAssetsPage';
+import { defaultAssetSeries, seriesAssetsRoute } from './features/projects/seriesAssets';
 import ChatPage from './features/chat/ChatPage';
 import EpisodePage from './features/episode/EpisodePage';
 import { Button, Empty, HelpPopover } from './components/Ui';
@@ -16,21 +18,22 @@ const settingsPages = {
   models: lazy(() => import('./features/settings/ModelsPage')),
   templates: lazy(() => import('./features/prompts/TemplatesPage')),
 };
-/** 路由只剩三处：聊天室、作品集（含系列页与剧集页）、设置。 */
 const navigation = [
   { id: 'chat', title: '聊天室', icon: MessagesSquare },
   { id: 'library', title: '作品集', icon: FolderOpen },
+  { id: 'assets', title: '系列资产', icon: Images },
 ] as const;
 
 function readRoute(): string { return location.hash.replace('#/', ''); }
 
 /**
- * 路由解析：`chat` / `library` / `library/<seriesId>` / `library/<seriesId>/<episodeId>` / `settings[/templates]`。
+ * 路由解析：`chat` / `library[/<seriesId>[/<episodeId>]]` / `assets[/<seriesId>]` / `settings[/templates]`。
  * 未知路由落回聊天室——它就是主页。
  */
 function parseRoute(route: string) {
   const [head, second, third] = route.split('?')[0].split('/');
   if (head === 'library') return { page: 'library' as const, seriesId: second || undefined, episodeId: third || undefined };
+  if (head === 'assets') return { page: 'assets' as const, seriesSegment: second || undefined };
   if (head === 'settings') return { page: 'settings' as const, templates: route.startsWith('settings/templates') };
   return { page: 'chat' as const };
 }
@@ -51,6 +54,17 @@ function Studio() {
     ? state.series.find(item => item.id === parsed.seriesId)
     : undefined;
   const episode = series && parsed.episodeId ? findEpisode(series, parsed.episodeId) : undefined;
+  const gallerySeries = parsed.page !== 'assets' ? undefined : parsed.seriesSegment
+    ? state.series.find(item => encodeURIComponent(item.id) === parsed.seriesSegment)
+    : defaultAssetSeries(state.series, state.activeSeriesId);
+  const defaultGalleryRoute = parsed.page === 'assets' && !parsed.seriesSegment && gallerySeries ? seriesAssetsRoute(gallerySeries.id) : undefined;
+
+  useEffect(() => {
+    // 固定打开时的系列，后退时不按后来切换的工作区重算默认值。
+    if (!defaultGalleryRoute || readRoute() !== route) return;
+    history.replaceState(history.state, '', `#/${defaultGalleryRoute}`);
+    setRoute(defaultGalleryRoute);
+  }, [defaultGalleryRoute, route]);
 
   // 深链直接打开时，把「当前系列/集」同步进 store，页面里的相对操作才有落点。
   useEffect(() => {
@@ -71,6 +85,7 @@ function Studio() {
   const SettingsPage = settingsPage ? settingsPages[settingsPage] : null;
 
   const crumbs = parsed.page === 'chat' ? ['聊天室']
+    : parsed.page === 'assets' ? ['系列资产']
     : parsed.page === 'settings' ? ['设置', settingsPage === 'templates' ? '提示词模板' : '模型配置']
       : series ? [series.name, ...(episode ? [episode.title || `第${episode.number}集`] : [])] : ['作品集'];
 
@@ -97,7 +112,7 @@ function Studio() {
       </SidebarHeader>
       <SidebarContent>
         <div className="sidebar-section-label">创作空间</div>
-        {navigation.map(item => <button key={item.id} className={`nav-item ${parsed.page === item.id ? 'active' : ''}`} onClick={() => go(item.id)} aria-label={item.title} title={sidebarCollapsed ? item.title : undefined}>
+        {navigation.map(item => <button key={item.id} className={`nav-item ${parsed.page === item.id ? 'active' : ''}`} onClick={() => { if (item.id === 'assets' && parsed.page === 'assets') setOpenMobile(false); else go(item.id); }} aria-label={item.title} aria-current={parsed.page === item.id ? 'page' : undefined} title={sidebarCollapsed ? item.title : undefined}>
           <item.icon size={19} /><span className="nav-label">{item.title}</span>
           {item.id === 'library' && <span className="nav-count">{state.series.length}</span>}
         </button>)}
@@ -134,6 +149,7 @@ function Studio() {
       <div className="workspace-content">
         {state.storageError && <div role="alert" className="alert">{state.storageError}</div>}
         {parsed.page === 'chat' && <ChatPage navigate={go} />}
+        {parsed.page === 'assets' && <SeriesAssetsPage series={state.series} selected={gallerySeries} navigate={go} />}
         {parsed.page === 'settings' && (SettingsPage
           ? <Suspense fallback={fallback}><SettingsPage /></Suspense>
           : <Empty title="设置页不存在" text="请从左侧进入模型配置或提示词模板。" />)}

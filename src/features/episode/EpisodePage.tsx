@@ -4,18 +4,22 @@ import {
   MoreHorizontal, Plus, Settings2, Sparkles, Trash2, Upload, Wand2, Mic, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import AssetImagePreview from '../../components/AssetImagePreview';
+import { shotAssetIds } from '../../domain/assetUsage';
 import type { Asset, Settings, Shot } from '../../domain/types';
 import { speakerName, uid } from '../../domain/types';
 import { episodeLabel, type Episode, type Series } from '../../domain/series';
 import { deleteAsset, getStudio, restoreAssetDeletion, updateEpisode, useStudio } from '../../store/studio';
 import { finishJob, startJob, updateJob } from '../../store/jobs';
 import { getMedia, isMediaMissing, scheduleRemoveMedia, useMediaUrl, useMediaVersion, useVideo } from '../../store/media';
-import { modelOptions } from '../../lib/models';
+import { attachmentRoleLabels, MAX_ATTACHMENTS, shotAttachments } from '../../lib/shotAttachments';
+import { videoDurationIssue } from './videoBatch';
 import { endpointById, modelFor } from '../../lib/endpoints';
 import { fixedDescription } from '../../lib/promptBlocks';
 import { imagePrompt } from '../../lib/prompts';
 import { withSeriesSetup } from '../../lib/promptScope';
-import { shotAttachments } from '../../lib/shotAttachments';
+import { sceneLayoutFor } from '../../lib/seriesPrompt';
+import { startEpisodeConversion, type ConversionSkill } from '../chat/conversion';
 import { validateProject } from '../../domain/validation';
 import { Button, Field, Modal, StatusChip, copyImage, copyText, downloadBlob } from '../../components/Ui';
 import StoryboardImportDialog from './StoryboardImportDialog';
@@ -54,6 +58,7 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
   const issues = useMemo(() => validateProject(episode), [episode]);
   const shots = episode.shots;
   const totalDuration = shots.reduce((total, shot) => total + shot.duration, 0);
+  const selectedIds = shots.filter(shot => selected.has(shot.id)).map(shot => shot.id);
 
   function patchShot(id: string, patch: Partial<Shot>) {
     updateEpisode(series.id, episode.id, current => ({ ...current, shots: current.shots.map(shot => shot.id === id ? { ...shot, ...patch } : shot) }), { only: [id], reason: '本镜的提示词或资产已改动' });
@@ -69,6 +74,16 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
     setSelected(previous => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   }
 
+  function convert(skill: ConversionSkill, text: string) {
+    const result = startEpisodeConversion({ seriesId: series.id, episodeId: episode.id, skill, text });
+    if (!result.ok) { toast.error(result.message); return; }
+    navigate('chat');
+  }
+  const conversionActions = <>
+    {episode.novel?.trim() && <Button variant="outline" size="sm" onClick={() => convert('novel-to-screenplay', episode.novel!)}>用本集小说生成剧本</Button>}
+    {episode.screenplay?.trim() && <Button variant="outline" size="sm" onClick={() => convert('screenplay-to-storyboard-json', episode.screenplay!)}>用本集剧本生成分镜</Button>}
+  </>;
+
   if (!shots.length) {
     return <div className="stack episode-page">
       <EpisodeTopBar series={series} episode={episode} navigate={navigate} onImport={() => setImporting(true)} onSettings={() => setSettingsOpen(true)} onDialogue={() => setShowDialogue(true)} />
@@ -78,10 +93,11 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
         <p className="muted">分镜 JSON 是唯一的入口：到聊天室让模型把剧本转成 JSON，再导入到这里。</p>
         <div className="row">
           <Button onClick={() => setImporting(true)}><Upload size={15} /> 导入分镜 JSON</Button>
-          <Button variant="outline" onClick={() => navigate('chat')}>去聊天室生成本集 JSON</Button>
+          {conversionActions}
+          {!episode.screenplay?.trim() && !episode.novel?.trim() && <Button variant="outline" onClick={() => navigate('chat')}>去聊天室创作</Button>}
         </div>
       </div>
-      {importing && <StoryboardImportDialog open onClose={() => setImporting(false)} onImported={() => setImporting(false)} />}
+      {importing && <StoryboardImportDialog open target={{ seriesId: series.id, episodeId: episode.id }} onClose={() => setImporting(false)} onImported={() => setImporting(false)} />}
       <SettingsDialog open={settingsOpen} series={series} onClose={() => setSettingsOpen(false)} navigate={navigate} />
       <DialogueDialog open={showDialogue} episode={episode} onClose={() => setShowDialogue(false)} />
     </div>;
@@ -107,12 +123,14 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
         <Button variant="ghost" size="sm" onClick={() => setMoreOpen(true)}><MoreHorizontal size={14} /> 更多<ChevronDown size={12} /></Button>
       </div>
       <div className="row tight">
-        <Button variant="outline" size="sm" onClick={() => generation.prepare('video', selected.size ? [...selected] : shots.map(shot => shot.id))}>
-          <Sparkles size={14} /> 批量生成{selected.size ? `（已选 ${selected.size}）` : '（全本）'}
+        <Button variant="outline" size="sm" onClick={() => generation.prepare('video', selectedIds.length ? selectedIds : shots.map(shot => shot.id))}>
+          <Sparkles size={14} /> 批量生成{selectedIds.length ? `（已选 ${selectedIds.length}）` : '（全本）'}
         </Button>
         <Button variant="outline" size="sm" onClick={() => setPreviewOpen(true)}><Maximize2 size={14} /> 预览视频</Button>
       </div>
     </div>
+
+    {(episode.novel?.trim() || episode.screenplay?.trim()) && <div className="row wrap">{conversionActions}</div>}
 
     {issues.length > 0 && <div className="alert">{issues.slice(0, 3).join('；')}{issues.length > 3 ? `；还有 ${issues.length - 3} 项` : ''}</div>}
 
@@ -138,10 +156,10 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
       </footer>
     </section>
 
-    <StoryboardImportDialog open={importing} onClose={() => setImporting(false)} onImported={() => setImporting(false)} />
+    <StoryboardImportDialog open={importing} target={{ seriesId: series.id, episodeId: episode.id }} onClose={() => setImporting(false)} onImported={() => setImporting(false)} />
     <DialogueDialog open={showDialogue} episode={episode} onClose={() => setShowDialogue(false)} />
     <StyleSetupDialog open={styleOpen} series={series} onClose={() => setStyleOpen(false)} />
-    <PromptSettingsDialog open={promptOpen} onClose={() => setPromptOpen(false)} navigate={navigate} />
+    <PromptSettingsDialog open={promptOpen} onClose={() => setPromptOpen(false)} navigate={navigate} seriesId={series.id} episodeId={episode.id} />
     <AssetsDialog open={assetsOpen} episode={episode} initialKind={assetKind} generation={generation} navigate={navigate} series={series} onClose={() => setAssetsOpen(false)} onPatch={patchAsset} onAdd={addAsset} />
     <ModelsDialog open={modelsOpen} onClose={() => setModelsOpen(false)} navigate={navigate} />
     <SettingsDialog open={settingsOpen} series={series} onClose={() => setSettingsOpen(false)} navigate={navigate} />
@@ -160,7 +178,7 @@ function currentShotIds(episode: Episode, assetId: string) {
 /** 关联镜头给「第N镜」，不给内部 id——id 只在代码里有意义。 */
 function currentShotNumbers(episode: Episode, assetId: string) {
   return episode.shots
-    .filter(shot => shot.assetIds.includes(assetId) || shot.dialogues.some(line => line.speakerId === assetId))
+    .filter(shot => shotAssetIds(shot).has(assetId))
     .map(shot => `第${shot.number}镜`);
 }
 
@@ -229,7 +247,7 @@ function ExportMenu({ series, episode }: { series: Series; episode: Episode }) {
       } else {
         updateJob(jobId, { detail: '正在打包剧本、分镜与素材' });
         const { buildMaterialZip } = await import('../../lib/media/archive');
-        const blob = await buildMaterialZip(episode, progress => updateJob(jobId, { detail: progress.message }), controller.signal, settings.promptTemplates);
+        const blob = await buildMaterialZip(withSeriesSetup(episode, series), progress => updateJob(jobId, { detail: progress.message }), controller.signal, settings.promptTemplates);
         finishJob(jobId, 'done');
         downloadBlob(blob, `${series.name}-${episodeLabel(episode)}-素材.zip`);
         toast.success('素材包已生成');
@@ -271,6 +289,7 @@ function ShotRow({ series, episode, shot, selected, onSelect, onPatch, generatio
   // 附件顺序只有一份来源：提示词、请求、这里的「图N」都读它。
   const plan = shotAttachments(episode.assets, shot);
   const promptText = generation.defaultPrompt(shot, settings.promptTemplates);
+  const durationError = videoDurationIssue(shot.duration, modelFor(settings, settings.videoProvider, 'video'));
   const [showPrompt, setShowPrompt] = useState(false);
   // 分镜这一格里的图，多数时候就是拿去第三方平台做图生视频的输入，能直接复制就别让人先下载。
   const copyShotImage = async (asset: Asset) => {
@@ -284,7 +303,12 @@ function ShotRow({ series, episode, shot, selected, onSelect, onPatch, generatio
     <td className="col-index">
       <div className="stack-tight">
         <label className="row tight"><input type="checkbox" checked={selected} onChange={onSelect} aria-label={`选择第${shot.number}镜`} /><strong className="shot-index">{String(shot.number).padStart(2, '0')}</strong></label>
-        <span className="small muted">{shot.duration}s</span>
+        <label className="small muted row tight"><input key={shot.duration} type="number" className="shot-duration-input" min={0.5} max={30} step={0.5} defaultValue={shot.duration} aria-label={`第${shot.number}镜时长`} onBlur={event => {
+          const value = event.currentTarget.valueAsNumber;
+          if (!event.currentTarget.validity.valid || !Number.isFinite(value)) { event.currentTarget.value = String(shot.duration); return; }
+          if (value !== shot.duration) onPatch(shot.id, { duration: value });
+        }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} /> 秒</label>
+        {durationError && <span className="small" title={durationError}>需调整时长</span>}
         {shot.stale && <span className="tag warning" title={shot.staleReason}>待更新</span>}
         {running && <StatusChip tone="running">{taskLabels[shot.task!.status]}</StatusChip>}
       </div>
@@ -353,7 +377,7 @@ function ShotRow({ series, episode, shot, selected, onSelect, onPatch, generatio
       <div className="stack-tight prompt-cell">
         <div className="row between tight">
           <span className="tag subtle">{shot.camera || '未设机位'}</span>
-          <button className="icon-button" aria-label={`复制第${shot.number}镜提示词`} title="复制完整提示词" onClick={() => void copyText(promptText)}><Copy size={13} /></button>
+          <button className="icon-button" aria-label={`复制第${shot.number}镜提示词`} title="复制默认提示词" onClick={() => void copyText(promptText)}><Copy size={13} /></button>
         </div>
         <p className="prompt-text">{shot.visual || '未填画面描述'}</p>
         {shot.action && <p className="small muted prompt-action">动作：{shot.action}</p>}
@@ -361,16 +385,14 @@ function ShotRow({ series, episode, shot, selected, onSelect, onPatch, generatio
           <button className="text-button small" onClick={() => replaceVisual(shot, onPatch)}>替换</button>
           <button className="text-button small" onClick={() => toast('优化指令：按当前风格重写本镜画面描述，原描述会保留。')}>优化指令</button>
           <button className="text-button small" onClick={() => replaceVisual(shot, onPatch, true)}>转 H3</button>
-          <select className="prompt-model" aria-label="本镜模型" value={shot.task?.model ?? modelFor(settings, settings.videoProvider, 'video')}
-            onChange={event => toast.success(`本镜改用 ${event.target.value}，下次生成时生效`)}>
-            {modelOptions(settings, 'seedance', 'video').concat(modelOptions(settings, 'minimax', 'video')).map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
-          </select>
+          <span className="small muted" title="在模型配置里切换生成模型">{modelFor(settings, settings.videoProvider, 'video')}</span>
           <span className="small muted">{series.aspect} · {shot.duration}s</span>
           <button className="icon-button" aria-label="全屏查看本镜提示词" title="全屏查看提示词" onClick={() => setShowPrompt(true)}><Maximize2 size={12} /></button>
         </div>
         {/* 原来这个按钮名写「全屏查看」、行为却是复制，跟旁边的复制按钮重复。这里给它真的打开一份全文。 */}
-        <Modal open={showPrompt} onClose={() => setShowPrompt(false)} wide title={`第${shot.number}镜 · 视频提示词`} description="第三方平台直接粘这一份；在这里改动不影响存档。">
+        <Modal open={showPrompt} onClose={() => setShowPrompt(false)} wide title={`第${shot.number}镜 · 视频提示词`} description="这是本镜默认稿，可以复制到第三方平台。本次实际提交的版本在生成确认页核对。">
           <div className="stack">
+            <p className="small muted">{sceneLayoutFor({ assets: episode.assets, sceneLayouts: series.sceneLayouts }, { shot }).hint ?? '已附带当前场景的空间布局。'}</p>
             <textarea rows={16} readOnly value={promptText} aria-label={`第${shot.number}镜视频提示词全文`} />
             <div className="row end">
               <Button variant="secondary" onClick={() => void copyText(promptText)}><Copy size={14} />复制提示词</Button>
@@ -438,17 +460,8 @@ function AssetImage({ asset }: { asset: Asset }) {
   </div>;
 }
 
-/** 表格里的竖版缩略图：64×76 的格子，没有图时给首字占位。 */
-function AssetTableThumb({ asset }: { asset: Asset }) {
-  const { url, missing } = useMediaUrl(asset.imageId);
-  if (url) return <img className="compact-media-image" src={url} alt={`${asset.name} 设定图`} />;
-  return <span className={`asset-thumb-empty${missing ? ' is-missing' : ''}`} title={missing ? '本机没有这张图了：浏览器清理过本地存储' : undefined}>
-    <ImageIcon size={16} /><span>{missing ? '丢失' : asset.name.slice(0, 1)}</span>
-  </span>;
-}
-
 /**
- * 资产表里的「参考图」格：默认留空，把其他资产的图片拖进来即挂载。
+ * 卡片的参考图区接收同类资产的设定图。
  * 挂载后显示来源资产当前的设定图；生成时会把它作为图生图参考发送。
  */
 function AssetReference({ asset, source, onMount, onClear }: { asset: Asset; source?: Asset; onMount: (sourceId: string) => void; onClear: () => void }) {
@@ -461,10 +474,8 @@ function AssetReference({ asset, source, onMount, onClear }: { asset: Asset; sou
   return <div
     className={`asset-reference-drop ${url ? 'has-image' : 'is-empty'}${over ? ' is-over' : ''}`}
     role="group"
-    aria-label={hasReference ? `${asset.name}的参考图${source ? `来自「${source.name}」` : '来源已删除'}` : `为${asset.name}挂载参考图：把其他资产的图片拖到这里`}
-    title={hasReference
-      ? source ? `参考图来自「${source.name}」；生成时会把这张图作为参考图发送。` : '参考图来源资产已删除，请清除后重新挂载。'
-      : '把其他资产的图片拖到这里作为参考图；留空表示纯文本生成。'}
+    aria-label={hasReference ? `${asset.name}的参考图${source ? `来自「${source.name}」` : '来源已删除'}` : `为${asset.name}挂载参考图`}
+    title={hasReference ? source ? `参考图来自「${source.name}」` : '参考图来源资产已删除' : '未挂载参考图'}
     onDragOver={event => { if (accepts(event)) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setOver(true); } }}
     onDragLeave={event => { const related = event.relatedTarget; if (!(related instanceof Node) || !event.currentTarget.contains(related)) setOver(false); }}
     onDrop={event => {
@@ -492,11 +503,11 @@ function DialogueDialog({ open, episode, onClose }: { open: boolean; episode: Ep
   </Modal>;
 }
 
-function PromptSettingsDialog({ open, onClose, navigate }: { open: boolean; onClose: () => void; navigate: (route: string) => void }) {
+function PromptSettingsDialog({ open, onClose, navigate, seriesId, episodeId }: { open: boolean; onClose: () => void; navigate: (route: string) => void; seriesId: string; episodeId: string }) {
   return <Modal open={open} onClose={onClose} title="提示词设置" description="提示词模板与 Skill 库都在独立页面里，改完立刻生效。">
     <div className="stack">
       <p className="small muted">每一步的提示词由你自己写的块拼成，系统只固定附带作品数据。Skill 可以开关、编辑与恢复默认。</p>
-      <div className="row end"><Button variant="secondary" onClick={onClose}>关闭</Button><Button onClick={() => { onClose(); navigate('settings/templates'); }}>打开提示词模板</Button></div>
+      <div className="row end"><Button variant="secondary" onClick={onClose}>关闭</Button><Button onClick={() => { onClose(); navigate(`settings/templates?kind=video&scope=project&series=${seriesId}&episode=${episodeId}`); }}>打开提示词模板</Button></div>
     </div>
   </Modal>;
 }
@@ -512,8 +523,6 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
   // Modal 是常驻挂载的，所以每次打开都要跟一次 initialKind，不能只靠 useState 初值。
   const [kind, setKind] = useState<'character' | 'scene' | 'prop'>(initialKind);
   const [focusedId, setFocusedId] = useState<string | undefined>(undefined);
-  // 描述默认折三行；长的固定短语折起来才看得见整张表。
-  const [openDesc, setOpenDesc] = useState<Set<string>>(new Set());
   // 批量补齐设定图要先确认：一次可能扣好几张的钱，不能点一下就出去。
   const [batchConfirming, setBatchConfirming] = useState(false);
   // 删除形态要先确认：它会连带清掉分镜里的引用，撤销窗口之外就真没了。
@@ -521,7 +530,6 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
   useEffect(() => { if (open) setKind(initialKind); }, [open, initialKind]);
   // 换分类或关窗时回列表：停在上一类的某张图上会让人以为点错了。
   useEffect(() => { setFocusedId(undefined); setBatchConfirming(false); }, [kind, open]);
-  const toggleDesc = (id: string) => setOpenDesc(previous => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const assets = episode.assets.filter(asset => asset.kind !== 'voice' && asset.kind === kind);
   // 图片是否丢失是异步读出来的，这里订阅一次，好让「缺 N」在读完图后重算。
   useMediaVersion();
@@ -542,10 +550,11 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
   };
   const focused = assets.find(asset => asset.id === focusedId);
   // 详情里显示/复制的图片提示词，必须跟真发出去的那份一致：挂了参考图就要把关系写进去。
+  const focusedSource = focused && referenceAssetFor(focused, episode.assets);
+  const { url: focusedSourceUrl } = useMediaUrl(open ? focusedSource?.imageId : undefined);
   const focusedMount = (() => {
-    if (!focused) return undefined;
-    const source = referenceAssetFor(focused, episode.assets);
-    if (!source?.imageId) return undefined;
+    const source = focusedSource;
+    if (!source || !focusedSourceUrl) return undefined;
     const form = splitFormName(source.name).form;
     return { name: source.name, ...(form ? { form } : {}) };
   })();
@@ -617,55 +626,55 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
     });
   };
 
-  const renderAssetRow = (asset: Asset, role: 'base' | 'form', hasForms: boolean) => {
-    const { form } = splitFormName(asset.name);
+  const renderAssetCard = (asset: Asset, role: 'base' | 'form', formCount = 0) => {
+    const { base, form } = splitFormName(asset.name);
     const source = referenceAssetFor(asset, assets);
-    const isForm = role === 'form';
-    const canAddForm = role === 'base';
-    return <tr key={asset.id} className={`asset-row ${isForm ? 'is-form' : ''}`.trim()}>
-      <td className="asset-form-cell"><div className="asset-form">
-        {hasForms
-          ? <button type="button" className="form-toggle" aria-expanded={expandedForms.has(asset.id)} aria-label={`${expandedForms.has(asset.id) ? '收起' : '展开'}形态`} onClick={() => toggleForm(asset.id)}><ChevronRight size={14} /></button>
-          : <span className="form-toggle-space" />}
-        <span className="tag subtle">{form || '基础形态'}</span>
-      </div></td>
-      <td><div className="asset-name-cell">
-        <button type="button" className="text-button asset-name" aria-label={`查看${asset.name}详情`} onClick={() => setFocusedId(asset.id)}>{splitFormName(asset.name).base}</button>
-        {asset.lock.trim() ? <span className="tag subtle">已锁定</span> : <span className="tag warning">未锁定</span>}
-      </div></td>
-      <td><button type="button" className={`text-button form-desc ${openDesc.has(asset.id) ? 'is-open' : ''}`.trim()} aria-expanded={openDesc.has(asset.id)} title={openDesc.has(asset.id) ? '收起描述' : '展开全文'} onClick={() => toggleDesc(asset.id)}>{fixedDescription(asset) || '尚未设置固定描述'}</button></td>
-      <td className="asset-cell-muted">{currentShotNumbers(episode, asset.id).join('、') || '未被引用'}</td>
-      <td><AssetReference asset={asset} source={source}
-        onMount={sourceId => {
-          const picked = assets.find(item => item.id === sourceId);
-          if (!picked) return;
-          if (picked.id === asset.id) { toast.error('不能把这个资产自己的图片作为参考图。'); return; }
-          if (!picked.imageId) { toast.error(`「${picked.name}」还没有设定图，不能作为参考图。`); return; }
-          onPatch(asset.id, { referenceAssetId: picked.id });
-          toast.success(`已把「${picked.name}」的当前设定图挂为「${asset.name}」的参考图。`);
-        }}
-        onClear={() => { onPatch(asset.id, { referenceAssetId: '' }); toast.success('已清除参考图，之后按纯文本生成。'); }} /></td>
-      <td><button type="button" className="asset-table-thumb" aria-label={`查看${asset.name}图片`} draggable={!!asset.imageId}
-        onDragStart={event => { if (!asset.imageId) { event.preventDefault(); return; } event.dataTransfer.setData(ASSET_DRAG_TYPE, asset.id); event.dataTransfer.effectAllowed = 'copy'; }}
-        onClick={() => setFocusedId(asset.id)}><AssetTableThumb asset={asset} /></button></td>
-      <td><div className="asset-row-actions">
-        {asset.imageId && <Button variant="ghost" size="sm" aria-label={`复制${asset.name}图片`} title="复制图片，可直接粘贴到第三方平台" onClick={() => void copyAssetImage(asset)}><Copy size={14} /></Button>}
-        <Button variant="ghost" size="sm" aria-label={`生成${asset.name}设定图`} onClick={() => void generation.generateAssetImage(asset.id)}><Sparkles size={14} /></Button>
-        {canAddForm && <Button variant="ghost" size="sm" aria-label={`为${splitFormName(asset.name).base}新增形态`} onClick={() => addForm(asset)}><Plus size={14} /></Button>}
-        {/* 只给形态行：基础行牵连整组镜头，这次不碰。 */}
-        {isForm && <Button variant="ghost" size="sm" aria-label={`删除「${asset.name}」`} title="删除这个形态" onClick={() => setPendingDelete(asset)}><Trash2 size={14} /></Button>}
-      </div></td>
-    </tr>;
+    const draggable = !!asset.imageId && !isMediaMissing(asset.imageId);
+    const expanded = expandedForms.has(asset.id);
+    return <article key={asset.id} className={`episode-asset-card${role === 'form' ? ' is-form' : ''}`}>
+      <button type="button" className="episode-asset-art" aria-label={`查看${asset.name}图片`} draggable={draggable}
+        onDragStart={event => { if (!draggable) { event.preventDefault(); return; } event.dataTransfer.setData(ASSET_DRAG_TYPE, asset.id); event.dataTransfer.effectAllowed = 'copy'; }}
+        onClick={() => setFocusedId(asset.id)}><AssetImagePreview key={asset.imageId} name={asset.name} imageId={asset.imageId} /></button>
+      <div className="episode-asset-info">
+        <div className="asset-name-cell">
+          <button type="button" className="text-button asset-name" aria-label={`查看${asset.name}详情`} onClick={() => setFocusedId(asset.id)}>{base}</button>
+          {asset.lock.trim() ? <span className="tag subtle">已锁定</span> : <span className="tag warning">未锁定</span>}
+        </div>
+        <div className="asset-form">
+          <span className="tag subtle">{form || '基础形态'}</span>
+          {formCount > 0 && <button type="button" className="form-toggle" aria-expanded={expanded} aria-label={`${expanded ? '收起' : '展开'}形态`} onClick={() => toggleForm(asset.id)}><ChevronRight size={14} />{formCount} 个形态</button>}
+        </div>
+        <p className="small muted episode-asset-shots">{currentShotNumbers(episode, asset.id).join('、') || '未被引用'}</p>
+      </div>
+      <div className="episode-asset-footer">
+        <div className="episode-asset-reference"><span className="small muted">参考图</span><AssetReference asset={asset} source={source}
+          onMount={sourceId => {
+            const picked = assets.find(item => item.id === sourceId);
+            if (!picked) return;
+            if (picked.id === asset.id) { toast.error('不能把这个资产自己的图片作为参考图。'); return; }
+            if (!picked.imageId || isMediaMissing(picked.imageId)) { toast.error(`「${picked.name}」没有可用的设定图，不能作为参考图。`); return; }
+            onPatch(asset.id, { referenceAssetId: picked.id });
+            toast.success(`已把「${picked.name}」的当前设定图挂为「${asset.name}」的参考图。`);
+          }}
+          onClear={() => { onPatch(asset.id, { referenceAssetId: '' }); toast.success('已清除参考图，之后按纯文本生成。'); }} /></div>
+        <div className="episode-asset-actions">
+          {asset.imageId && <Button variant="ghost" size="sm" aria-label={`复制${asset.name}图片`} title="复制图片，可直接粘贴到第三方平台" onClick={() => void copyAssetImage(asset)}><Copy size={14} /></Button>}
+          <Button variant="ghost" size="sm" title="生成设定图" aria-label={`生成${asset.name}设定图`} onClick={() => void generation.generateAssetImage(asset.id)}><Sparkles size={14} /></Button>
+          {role === 'base' && <Button variant="ghost" size="sm" title="新增形态" aria-label={`为${base}新增形态`} onClick={() => addForm(asset)}><Plus size={14} /></Button>}
+          {role === 'form' && <Button variant="ghost" size="sm" aria-label={`删除「${asset.name}」`} title="删除这个形态" onClick={() => setPendingDelete(asset)}><Trash2 size={14} /></Button>}
+        </div>
+      </div>
+    </article>;
   };
 
   return <>
     <Modal open={open} onClose={onClose} wide fixed title="角色 / 场景 / 道具设置"
     description="资产按集存放。固定描述会逐字进入提示词，改了要让相关镜头重新生成。">
     <div className="assets-kind-bar">
-      <select className="assets-kind-select" aria-label="资产分类" value={kind} onChange={event => setKind(event.target.value as 'character' | 'scene' | 'prop')}>
-        {(Object.keys(assetKindLabel) as Array<keyof typeof assetKindLabel>).filter(value => value !== 'voice').map(value =>
-          <option key={value} value={value}>{assetKindLabel[value]}</option>)}
-      </select>
+      <div className="row wrap tight" role="group" aria-label="资产分类">
+        {(['character', 'scene', 'prop'] as const).map(value => <button type="button" key={value} className={`chip${kind === value ? ' is-active' : ''}`}
+          aria-pressed={kind === value} onClick={() => setKind(value)}>{value === 'character' ? '角色' : assetKindLabel[value]}</button>)}
+      </div>
       <span className="small muted">{assets.length} 个{assetKindLabel[kind]}</span>
       {/* 一次补齐这一类里所有没图的资产；有图的不动，避免重复扣费。 */}
       <Button variant="secondary" size="sm" className="ml-auto" disabled={!missingImages} onClick={() => setBatchConfirming(true)}>
@@ -673,16 +682,13 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
       </Button>
     </div>
     {assets.length === 0 ? <p className="muted">这一集还没有{assetKindLabel[kind]}资产。导入分镜时会自动建好。</p>
-      : !focused ? <div className="asset-table-wrap"><table className="asset-table assets-dialog-table">
-        <thead><tr>
-          <th scope="col" className="col-form">形态</th><th scope="col">名称</th><th scope="col">固定描述</th>
-          <th scope="col">关联镜头</th><th scope="col">参考图</th><th scope="col">图片</th><th scope="col">操作</th>
-        </tr></thead>
-        <tbody>{groupAssets(assets).map(group => <Fragment key={group.key}>
-          {renderAssetRow(group.base, 'base', group.forms.length > 0)}
-          {expandedForms.has(group.key) && group.forms.map(form => renderAssetRow(form, 'form', false))}
-        </Fragment>)}</tbody>
-      </table></div>
+      : !focused ? <>
+        <p className="small muted episode-asset-drag-hint">把设定图拖到另一张卡片的「参考图」框，即可挂载。</p>
+        <div className="episode-asset-grid">{groupAssets(assets).map(group => <Fragment key={group.key}>
+          {renderAssetCard(group.base, 'base', group.forms.length)}
+          {expandedForms.has(group.key) && group.forms.map(form => renderAssetCard(form, 'form'))}
+        </Fragment>)}</div>
+      </>
         : <div className="stack media-detail">
           <div className="row between">
             <span className="small muted">{focusIndex + 1} / {assets.length} · {assetKindLabel[focused.kind]}</span>
@@ -700,6 +706,13 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
               <Field label="固定描述" hint="逐字复用，不随镜变化。改了要让相关镜头重新生成。">
                 <textarea rows={3} value={focused.lock || focused.description} onChange={event => onPatch(focused.id, { lock: event.target.value, description: event.target.value })} />
               </Field>
+              {focused.kind === 'scene' && <Field label="关联系列布局" hint={sceneLayoutFor({ assets: episode.assets, sceneLayouts: series.sceneLayouts }, { asset: focused }).hint ?? '已附带该场景的空间布局。'}>
+                <select value={series.sceneLayouts?.some(item => item.id === focused.sceneLayoutId) ? focused.sceneLayoutId : ''}
+                  onChange={event => onPatch(focused.id, { sceneLayoutId: event.target.value || undefined })}>
+                  <option value="">未关联</option>
+                  {series.sceneLayouts?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+              </Field>}
               {!focused.lock.trim() && <span className="tag warning">未锁定 · 生成视频前必须补上</span>}
               <p className="muted">关联镜头：{currentShotNumbers(episode, focused.id).join('、') || '未被引用'}</p>
               <Field label="完整图片提示词" hint={focusedMount ? `已挂载参考图：${focusedMount.name}。生成时这张图会一起发送。` : undefined}><textarea rows={6} readOnly value={focusedPrompt} aria-label="完整图片提示词" /></Field>
@@ -715,14 +728,14 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
               </Field>
               <div className="row wrap">
                 <Button variant="secondary" size="sm" onClick={() => void generation.generateAssetImage(focused.id)}><Sparkles size={14} />生成设定图</Button>
-                <Button variant="secondary" size="sm" onClick={() => { onClose(); navigate(`settings/templates?kind=image&sub=${focused.kind === 'voice' ? 'character' : focused.kind}&scope=project`); }}><Wand2 size={14} />编辑模板</Button>
+                <Button variant="secondary" size="sm" onClick={() => { onClose(); navigate(`settings/templates?kind=image&sub=${focused.kind === 'voice' ? 'character' : focused.kind}&scope=project&series=${series.id}&episode=${episode.id}`); }}><Wand2 size={14} />编辑模板</Button>
               </div>
             </div>
           </div>
         </div>}
     {/* 从这里直接进「生图」模板的对应品类段，省掉「设置 → 模板 → 找品类」三跳。 */}
     {!focused && <div className="row end">
-      <Button variant="secondary" onClick={() => { onClose(); navigate(`settings/templates?kind=image&sub=${kind}&scope=project`); }}>编辑{assetKindLabel[kind]}模板</Button>
+      <Button variant="secondary" onClick={() => { onClose(); navigate(`settings/templates?kind=image&sub=${kind}&scope=project&series=${series.id}&episode=${episode.id}`); }}>编辑{assetKindLabel[kind]}模板</Button>
       <Button variant="secondary" onClick={onClose}>关闭</Button>
     </div>}
     {focused && <div className="row end"><Button variant="secondary" onClick={onClose}>关闭</Button></div>}
@@ -850,23 +863,43 @@ function ShotPreview({ episode, shot }: { episode: Episode; shot: Shot }) {
 }
 
 function BatchConfirm({ generation, episode, series }: { generation: ReturnType<typeof useEpisodeGeneration>; episode: Episode; series: Series }) {
-  const batch = generation.batch;
+  const { batch, checking, batchIssues } = generation;
   if (!batch) return null;
-  return <Modal open onClose={() => generation.setBatch(undefined)} wide title={batch.kind === 'video' ? '确认生成视频' : '确认生成配音'} description="确认后才会调用付费接口。对话框可以关掉，进度在任务托盘里。">
+  const close = () => { if (!checking) generation.setBatch(undefined); };
+  return <Modal open onClose={close} wide title={batch.kind === 'video' ? '确认生成视频' : '确认生成配音'} description="整批检查通过后才会调用付费接口。">
     <div className="stack">
-      <p className="small muted">{series.name} · {episodeLabel(episode)} · 模型 {batch.model} · 共 {batch.ids.length} 镜。可直接改本镜提示词，只影响这次请求。</p>
-      {batch.ids.slice(0, 3).map(id => {
-        const shot = episode.shots.find(item => item.id === id)!;
-        return <div key={id} className="stack-tight">
+      <p className="small muted">{series.name} · {episodeLabel(episode)} · {batch.model} · 共 {batch.ids.length} 镜</p>
+      {batch.kind === 'video' && batch.drafts.map(draft => {
+        const { shot, plan } = draft;
+        const duration = videoDurationIssue(shot.duration, batch.model);
+        return <section className="panel stack-tight" key={shot.id}>
           <strong>第{shot.number}镜 · {shot.duration} 秒</strong>
-          {batch.kind === 'video'
-            ? <Field label="即将发送的视频提示词"><textarea rows={6} value={batch.prompts[id] ?? ''} onChange={event => generation.updatePrompt(id, event.target.value)} /></Field>
-            : <pre>{batch.speech[id].map(line => `${line.voiceId} · ${line.speed}×\n${line.text}`).join('\n\n')}</pre>}
-          {batch.kind === 'video' && <Button variant="ghost" size="sm" onClick={() => generation.resetPrompt(id)}>恢复默认提示词</Button>}
-        </div>;
+          {duration && <p className="small alert">{duration} 关闭确认页，在分镜表修改时长。</p>}
+          {batchIssues[shot.id]?.filter(message => message !== duration).map(message => <p className="small alert" key={message}>{message}</p>)}
+          {plan.attached.length > 0 ? <p className="small muted">{plan.attached.map(item => `图${item.order} ${item.name}（${attachmentRoleLabels[item.role]}）`).join(' · ')}</p>
+            : <p className="small muted">不发送图片，本镜按文字生成。</p>}
+          {!!plan.missing.length && <p className="small muted">未制作设定图：{plan.missing.map(item => item.name).join('、')}。</p>}
+          {plan.candidates.length > MAX_ATTACHMENTS && <fieldset disabled={checking} className="stack-tight">
+            <legend>选择本次附件（最多 {MAX_ATTACHMENTS} 张，不改资产关联）</legend>
+            {plan.candidates.map(item => <label key={item.assetId} className="row small">
+              <input type="checkbox" checked={draft.selection?.includes(item.assetId) ?? false} disabled={(draft.selection?.length ?? 0) >= MAX_ATTACHMENTS && !draft.selection?.includes(item.assetId)}
+                onChange={event => { const checked = event.target.checked; generation.editDraft(shot.id, previous => ({ ...previous, selection: checked ? [...(previous.selection ?? []), item.assetId] : previous.selection?.filter(id => id !== item.assetId) })); }} />
+              {item.name}
+            </label>)}
+          </fieldset>}
+          <details>
+            <summary className="small">查看本镜最终提示词</summary>
+            <div className="stack-tight">
+              <Field label="本次补充" hint="例如：抬眼前停半秒，镜头慢推。不会改写模板。"><textarea rows={2} disabled={checking} value={draft.note} onChange={event => { const note = event.target.value; generation.editDraft(shot.id, previous => ({ ...previous, note })); }} /></Field>
+              <Field label="实际发送的提示词"><textarea rows={6} readOnly value={draft.prompt} /></Field>
+              <Button variant="secondary" size="sm" onClick={() => void copyText(draft.prompt)}><Copy size={14} />复制最终提示词</Button>
+            </div>
+          </details>
+        </section>;
       })}
-      {batch.ids.length > 3 && <p className="small muted">其余 {batch.ids.length - 3} 镜按各自默认提示词发送。</p>}
-      <div className="row end"><Button variant="secondary" onClick={() => generation.setBatch(undefined)}>取消</Button><Button disabled={batch.kind === 'video' && batch.ids.some(id => !batch.prompts[id]?.trim())} onClick={() => void generation.run()}>确认并开始生成</Button></div>
+      {batch.kind === 'speech' && batch.ids.map(id => <pre key={id}>{batch.speech[id].map(line => `${line.voiceId} · ${line.speed}×
+${line.text}`).join('\n\n')}</pre>)}
+      <div className="row end"><Button variant="secondary" disabled={checking} onClick={close}>取消</Button><Button disabled={checking || batch.drafts.some(draft => videoDurationIssue(draft.shot.duration, batch.model) || (draft.plan.candidates.length > MAX_ATTACHMENTS && draft.selection === undefined))} onClick={() => void generation.run()}>{checking ? '正在检查本批镜头…' : '确认并开始生成'}</Button></div>
     </div>
   </Modal>;
 }

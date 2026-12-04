@@ -5,7 +5,8 @@ import { promptBlock, validatePromptSpec } from '../src/lib/promptSpec';
 import { findUnknownVariables } from '../src/lib/promptTemplates';
 import { builtinBlocks, builtinBlocksFor, dataSourcesFor, factoryBlockText, migratePromptConfig, migrateTemplateSet, skillsForKind, withFactoryDefaults } from '../src/lib/promptBlocks';
 import { migrateSettings } from '../src/lib/endpoints';
-import { effectivePlan, effectiveSkillId, effectiveStyle, ownsKind, ownsStyle } from '../src/lib/promptScope';
+import { effectivePlan, effectiveSkillId, effectiveStyle, effectiveTemplateSet, ownsKind, ownsStyle, withSeriesSetup } from '../src/lib/promptScope';
+import { chatSkillBlock, chatSkills, storyboardOutputContract } from '../src/lib/skills';
 import { savedStudioSchema } from '../src/store/schema';
 import { defaultPromptTemplates, defaultSettings, defaultSkillLibrary, defaultStyle, makeShot, type Asset, type Project, type PromptTemplateSet } from '../src/domain/types';
 
@@ -72,7 +73,7 @@ test('数据源清单按 kind 覆盖三类提取与四个步骤，且不属于�
   assert.deepEqual(dataSourcesFor('extract-props').map(item => item.source), ['extract.props.shots', 'extract.props.existing']);
   assert.ok(dataSourcesFor('director').some(item => item.source === 'director.screenplay'));
   for (const kind of ['image-character', 'image-scene', 'image-prop'] as const) {
-    assert.deepEqual(dataSourcesFor(kind).map(item => item.source), ['image.task', 'image.subject', 'image.style', 'image.skills'], `${kind} 的数据源`);
+    assert.deepEqual(dataSourcesFor(kind).map(item => item.source), ['image.task', 'image.subject', 'image.skills'], `${kind} 的数据源`);
   }
   // 参考图说明不再走数据块列表，而是生成时强制前置（见 tests/prompts 的顺序断言）。
   assert.ok(!dataSourcesFor('video').some(item => item.source === 'video.references'), '附件顺序不能同时出现在数据块里，否则会重复两遍');
@@ -194,13 +195,23 @@ test('视频提示词的第一句就是附件编号，排在所有用户块之�
     '视频提示词开头必须是附件说明');
 });
 
+test('视频提示词不发送后期配音模式，仍保留对白和其他音频模式', () => {
+  const project = makeProject();
+  const shot = { ...project.shots[0], dialogues: [{ id: 'line', speakerId: '', speaker: '阿青', text: '这句台词保留。' }] };
+  const dubbing = videoPrompt(project, { ...shot, audioMode: 'dubbing' });
+  assert.ok(!dubbing.includes('音频模式：后期配音'));
+  assert.ok(dubbing.includes('阿青：这句台词保留。'));
+  assert.ok(videoPrompt(project, { ...shot, audioMode: 'original' }).includes('音频模式：原声'));
+  assert.ok(videoPrompt(project, { ...shot, audioMode: 'silent' }).includes('音频模式：静音'));
+});
+
 test('风格设定展开到图片/视频提示词，project.style 仍保留', () => {
   const project = makeProject({ v: 3, overrides: { style: { medium: '测试介质', palette: '测试配色', forbidden: ['水印', '文字'] } } });
   const image = imagePrompt(project, scene);
   assert.ok(image.includes('介质：测试介质'));
   assert.ok(image.includes('配色：测试配色'));
   const video = videoPrompt(project, project.shots[0]);
-  assert.ok(video.includes('【风格块】'));
+  assert.ok(video.includes('【全局视觉与光影】'));
   assert.ok(video.includes('测试介质'));
   assert.equal(project.style, defaultStyle);
 });
@@ -283,73 +294,6 @@ test('设定图按品类各用各的模板，互不串', () => {
   assert.ok(!scenePrompt.includes('道具设定图'), '场景提示词里不该有道具模板');
 });
 
-test('旧的共用设定图模板按品类拆开：内置块归类，用户块只落人物那份', () => {
-  const legacy = makeProject({ v: 3, overrides: { templates: { image: { blocks: [
-    { id: 'image.three-view', title: '人物三视图条款', text: '只输出一张三视图。', builtin: 'image.three-view' },
-    { id: 'image.scene-composition', title: '场景构图说明', text: '空镜全景。', builtin: 'image.scene-composition' },
-    { id: 'mine', title: '我的规则', text: '统一打光。' },
-  ] } } } });
-  const migrated = migratePromptConfig(legacy.promptConfig)!;
-  const templates = migrated.overrides!.templates!;
-  assert.equal((templates as Record<string, unknown>).image, undefined, '旧的那份不再保留');
-  assert.deepEqual(templates['image-character']!.blocks.map(block => block.text), ['只输出一张三视图。', '统一打光。']);
-  assert.deepEqual(templates['image-scene']!.blocks.map(block => block.text), ['空镜全景。']);
-  assert.equal(templates['image-prop'], undefined, '道具那份没有内容就不建');
-  assert.equal(templates['image-character']!.blocks[0].id, 'image.character.three-view', '块 id 跟着新目录改名');
-  assert.equal(templates['image-character']!.blocks[1].shared, true, '用户块标出来历：过去三类共用');
-});
-
-test('旧模板的用户块不会跑到场景与道具的提示词里', () => {
-  const legacy = makeProject({ v: 3, overrides: { templates: { image: { blocks: [
-    { id: 'mine', title: '角色条款', text: '只输出一张角色设定卡：正面、侧面、背面三视图。' },
-  ] } } } });
-  const upgraded = { ...legacy, promptConfig: migratePromptConfig(legacy.promptConfig)! };
-  const characterPrompt = imagePrompt(upgraded, hero);
-  const scenePrompt = imagePrompt(upgraded, scene);
-  const propPrompt = imagePrompt(upgraded, prop);
-  assert.ok(characterPrompt.includes('三视图'), '人物图仍用这段规则');
-  assert.ok(!scenePrompt.includes('三视图'), '场景图不该带人物条款');
-  assert.ok(!propPrompt.includes('三视图'), '道具图不该带人物条款');
-  assert.ok(scenePrompt.includes('主体：'), '场景图仍然带作品数据');
-});
-
-test('已经被旧规则拆过的存档：三份里的同 id 副本只留人物那份', () => {
-  const copy = { id: 'mine', title: '角色条款', text: '只输出一张角色设定卡：正面、侧面、背面三视图。' };
-  const alreadySplit = makeProject({ v: 3, overrides: { templates: {
-    'image-character': { blocks: [{ ...copy }] },
-    'image-scene': { blocks: [{ ...copy }] },
-    'image-prop': { blocks: [{ ...copy }] },
-  } } });
-  const migrated = migratePromptConfig(alreadySplit.promptConfig)!;
-  const templates = migrated.overrides!.templates!;
-  assert.equal(templates['image-character']!.blocks.length, 1, '人物那份留下');
-  assert.deepEqual(templates['image-scene']!.blocks, [], '场景那份的副本清掉');
-  assert.deepEqual(templates['image-prop']!.blocks, [], '道具那份的副本清掉');
-  assert.equal(templates['image-character']!.blocks[0].shared, true, '留下来的那份标出来历');
-});
-
-test('迁移是幂等的：人物那份不会被自己的副本规则误伤', () => {
-  const copy = { id: 'mine', title: '角色条款', text: '只输出一张角色设定卡。' };
-  const once = migratePromptConfig(makeProject({ v: 3, overrides: { templates: {
-    'image-character': { blocks: [{ ...copy }] },
-    'image-scene': { blocks: [{ ...copy }] },
-  } } }).promptConfig)!;
-  const twice = migratePromptConfig(once)!;
-  assert.deepEqual(twice.overrides!.templates!['image-character']!.blocks.map(block => block.text), [copy.text]);
-  assert.deepEqual(twice.overrides!.templates!['image-scene']!.blocks, []);
-});
-
-test('全局模板里的旧共用模板同样只落人物那份', () => {
-  const migrated = migrateTemplateSet({ templates: { image: { blocks: [
-    { id: 'mine', title: '角色条款', text: '只输出一张角色设定卡。' },
-  ] } } })!;
-  const templates = migrated.templates!;
-  assert.equal((templates as Record<string, unknown>).image, undefined);
-  assert.equal(templates['image-character']!.blocks.length, 1);
-  assert.equal(templates['image-scene'], undefined, '场景那份不建');
-  assert.equal(templates['image-prop'], undefined, '道具那份不建');
-});
-
 test('剧本层与导演层互不串块', () => {
   const project = makeProject();
   const script = scriptSpec(project);
@@ -358,34 +302,6 @@ test('剧本层与导演层互不串块', () => {
   assert.ok(director.blocks.some(block => block.id === 'data.director.screenplay'));
   assert.ok(promptBlock(director, 'data.director.screenplay'));
 });
-test('出厂全局模板带三类资产提取规则与设定图出图约定', () => {
-  const templates = defaultPromptTemplates.templates!;
-  assert.ok(templates.script!.blocks.some(block => block.id === 'script.characters.extract'), '剧本栏要有人物提取规则');
-  assert.ok(templates.script!.blocks.some(block => block.id === 'script.scenes.extract'), '剧本栏要有场景提取规则');
-  assert.ok(templates.script!.blocks.some(block => block.id === 'script.props.extract'), '剧本栏要有道具提取规则');
-  assert.ok(templates['image-character']!.blocks.some(block => block.id === 'image.character.three-view'), '图片栏要有人物出图约定');
-  assert.ok(templates['image-scene']!.blocks.some(block => block.id === 'image.scene.composition'), '图片栏要有场景出图约定');
-  assert.ok(templates['image-prop']!.blocks.some(block => block.id === 'image.prop.composition'), '图片栏要有道具出图约定');
-  // 出图约定只管设定图：不能混进资产固定短语，否则会污染视频提示词。
-  const characterRule = templates.script!.blocks.find(block => block.id === 'script.characters.extract')!.text;
-  assert.ok(!characterRule.includes('3D风格'), '出图约定不进资产提取规则');
-  assert.ok(!characterRule.includes('纯白'), '出图约定不进资产提取规则');
-  assert.ok(characterRule.includes('代称'), '提取规则要约束代称');
-  assert.ok(characterRule.includes('鞋子款式'), '提取规则要约束鞋子款式');
-});
-
-test('出厂模板能通过存档 schema，旧作品不受影响', () => {
-  const saved = savedStudioSchema.parse({ version: 1, projects: [], activeId: null, settings: defaultSettings });
-  assert.ok(saved.settings.promptTemplates, '出厂模板要能存进本机存档');
-  assert.equal(saved.settings.promptTemplates!.templates!.script!.blocks.length, 4);
-});
-
-test('存档里缺某一步时，用出厂模板把这一步补上', () => {
-  const filled = withFactoryDefaults({ templates: {} });
-  assert.equal(filled.templates!.script!.blocks.length, 4, '空存档要拿到剧本栏的出厂块（镜数与时长 + 三条提取规则）');
-  assert.equal(filled.templates!['image-character']!.blocks.length, 1, '图片栏也要有出厂的出图约定');
-});
-
 test('存档里已有的步骤不被出厂模板覆盖，主动清空的步骤保持为空', () => {
   const mine = { id: 'mine', title: '我的剧本规则', text: '只写雨夜。' };
   const filled = withFactoryDefaults({ templates: { script: { blocks: [mine] } } });
@@ -393,32 +309,6 @@ test('存档里已有的步骤不被出厂模板覆盖，主动清空的步骤�
   assert.equal(filled.templates!['image-scene']!.blocks.length, 1, '缺的步骤用出厂的补上');
   const emptied = withFactoryDefaults({ templates: { script: { blocks: [] } } });
   assert.equal(emptied.templates!.script!.blocks.length, 0, '主动清空的步骤保持为空');
-});
-
-test('老存档（早期版本留下的空全局模板）也能拿到出厂模板', () => {
-  const settings = migrateSettings({
-    scriptProvider: 'gemini', imageProvider: 'openai', videoProvider: 'seedance',
-    speechModel: 'speech-2.8-hd', styles: [],
-    promptTemplates: { templates: {} },
-  });
-  assert.equal(settings.promptTemplates!.templates!.script!.blocks.length, 4, '老存档要补上出厂的剧本块');
-  assert.equal(settings.promptTemplates!.templates!['image-prop']!.blocks.length, 1);
-});
-
-test('出厂 Skill 库：每个步骤一份空槽位，正文留给用户写', () => {
-  assert.equal(defaultSkillLibrary.length, 9, '九个步骤各留一个槽位');
-  for (const skill of defaultSkillLibrary) assert.equal(skill.template, '', '系统不预置任何 Skill 正文');
-  assert.equal(skillsForKind(defaultSkillLibrary, 'script').length, 1);
-  assert.equal(skillsForKind(defaultSkillLibrary, 'script')[0].name, '小说转剧本');
-  assert.equal(skillsForKind(defaultSkillLibrary, 'director')[0].name, '剧本生分镜');
-});
-
-test('Skill 库随存档走：老存档补上出厂的，用户自己清空过就不再补', () => {
-  const base = { scriptProvider: 'gemini', imageProvider: 'openai', videoProvider: 'seedance', speechModel: 'speech-2.8-hd', styles: [] };
-  const filled = migrateSettings({ ...base, promptTemplates: { templates: {} } });
-  assert.equal(filled.promptTemplates!.skills!.length, 9, '老存档要拿到出厂的 Skill 库');
-  const cleared = migrateSettings({ ...base, promptTemplates: { templates: {}, skills: [] } });
-  assert.deepEqual(cleared.promptTemplates!.skills, [], '用户自己清空过就不再补');
 });
 
 test('每步选中的 Skill：作品覆盖优先，其次全局，都没有就没有', () => {
@@ -446,7 +336,7 @@ test('选中的 Skill 每次都进提示词：用户块之后、作品数据之�
   assert.equal(skillBlock?.locked, true, 'Skill 是系统附带的锁定块，用户不能在模板块里改它');
 });
 
-test('空正文的 Skill 不进提示词；没选 Skill 时内置附加 Skill 照旧', () => {
+test('空正文的 Skill 和废弃出厂文案均不进入旧 action', () => {
   const empty: PromptTemplateSet = {
     skills: [{ id: 's1', name: '空 Skill', template: '   ', kinds: ['script'] }],
     templates: { script: { blocks: blocks('我写的剧本规则'), skill: 's1' } },
@@ -454,8 +344,6 @@ test('空正文的 Skill 不进提示词；没选 Skill 时内置附加 Skill �
   const plain = scriptPrompt(makeProject(), empty);
   assert.ok(!plain.includes('空 Skill'), '空正文不进提示词');
   assert.ok(!plain.includes('按四部分结构写出完整剧本'), '选了这一步的 Skill，就不再叠加作品级勾选的内置附加 Skill');
-  const without = scriptPrompt(makeProject(), { templates: { script: { blocks: blocks('我写的剧本规则') } } });
-  assert.ok(without.includes('按四部分结构写出完整剧本'), '没选 Skill 时，原来的附加 Skill 照旧');
 });
 
 test('下拉只列适用于这一步的 Skill', () => {
@@ -479,18 +367,7 @@ test('Skill 相关的字段能通过存档 schema', () => {
   assert.equal(saved.settings.promptTemplates!.templates!.script!.skill, 's');
 });
 
-test('出厂剧本模板带「镜数与时长（硬性）」块，并标了新增说明', () => {
-  const script = defaultPromptTemplates.templates!.script!.blocks;
-  const spec = script.find(block => block.id === 'script.shot-spec');
-  assert.ok(spec, '出厂剧本模板要有镜数与时长的条款块');
-  assert.ok(spec!.text.includes('4、5 或 6 镜'), '条款里要写明镜数范围');
-  assert.ok(spec!.text.includes('10–15 秒'), '条款里要写明单镜时长');
-  assert.ok(spec!.text.includes('40–90 秒'), '条款里要写明总时长');
-  assert.ok(spec!.text.includes('（时长12s）'), '条款里要写明显式时长标记的格式');
-  assert.ok(spec!.note?.includes('新增'), '新增的块要带说明，界面上能看到');
-});
-
-test('停用的块不进提示词，内容还留着；恢复默认能把出厂正文找回来', () => {
+test('停用的块不进提示词，内容还留着', () => {
   const global: PromptTemplateSet = {
     templates: { script: { blocks: [
       { id: 'b0', title: '开着', text: '开着的内容' },
@@ -501,17 +378,15 @@ test('停用的块不进提示词，内容还留着；恢复默认能把出厂�
   assert.ok(prompt.includes('开着的内容'));
   assert.ok(!prompt.includes('停用的内容'), '停用的块不进提示词');
   assert.equal(global.templates!.script!.blocks![1].text, '停用的内容', '停用不删内容');
-  assert.equal(factoryBlockText('script', 'script.shot-spec'), defaultPromptTemplates.templates!.script!.blocks![0].text, '恢复默认能拿回出厂正文');
   assert.equal(factoryBlockText('script', '不存在的块'), undefined, '没有出厂文案的块就没有恢复默认');
 });
 
-test('内置 Skill 的正文可改副本：改过的用用户的，没改的用出厂的', () => {
+test('旧 action 仍可用已保存的内置 Skill 正文，不回填废弃出厂文案', () => {
   const overridden: PromptTemplateSet = { builtinSkills: { script: '我改过的剧本 Skill 正文。' } };
   const prompt = scriptPrompt(makeProject(), overridden);
   assert.ok(prompt.includes('我改过的剧本 Skill 正文。'), '改过的内置 Skill 正文要进提示词');
   assert.ok(!prompt.includes('按四部分结构写出完整剧本'), '改过的内置 Skill 取代出厂文案');
   const plain = scriptPrompt(makeProject(), {});
-  assert.ok(plain.includes('按四部分结构写出完整剧本'), '没改过的内置 Skill 仍用出厂文案');
   assert.ok(!plain.includes('我改过的剧本 Skill 正文。'));
 });
 
@@ -538,13 +413,130 @@ test('镜数与时长相关的字段能通过存档 schema', () => {
   assert.equal(saved.settings.promptTemplates!.templates!.script!.blocks![0].note, '新增');
 });
 
-test('没有一句话风格时，镜头开头不留光秃秃的「风格：」', () => {
+test('视觉块合并旧概述和字段，视频不截断，小说剧本不自动带视觉', () => {
   const project = { ...makeProject(), style: '' };
-  const text = videoPrompt(project, project.shots[0]);
-  assert.ok(!/风格：\s*(\n|$)/.test(text), '空风格不能留下一行没人接的「风格：」');
-  // 结构化风格走的是【风格块】，和「风格：」是两个来源，互不冒充。
-  const withBlock = { ...makeProject({ v: 3, overrides: { templates: {}, style: { medium: '35mm 胶片颗粒' } } }), style: '电影写实风，克制配色' };
+  assert.doesNotMatch(videoPrompt(project, project.shots[0]), /全局视觉与光影/);
+  const withBlock = { ...makeProject({ v: 3, overrides: { style: { medium: '质'.repeat(220), light: '末尾光线' } } }), style: '电影写实风，克制配色' };
   const styled = videoPrompt(withBlock, withBlock.shots[0]);
-  assert.ok(styled.includes('风格：电影写实风，克制配色'), '一句话概述要进「风格：」那一行');
-  assert.ok(styled.includes('【风格块】') && styled.includes('介质：35mm 胶片颗粒'), '五个字段要进【风格块】');
+  assert.equal(styled.match(/【全局视觉与光影】/g)?.length, 1);
+  assert.match(styled, /【全局视觉与光影】\n电影写实风，克制配色\n介质：质{220}\n光线：末尾光线/);
+  assert.doesNotMatch(styled, /【风格块】|^风格：/m);
+  assert.match(directorPrompt(withBlock), /【全局视觉与光影】/);
+  assert.doesNotMatch(scriptPrompt(withBlock), /克制配色|末尾光线/);
+});
+
+test('系列戏种用于全部步骤，明确跟随全局后不再混入旧集画风', () => {
+  const original = makeProject({ v: 3, overrides: { style: { medium: '旧集介质' } } });
+  const global = { style: { medium: '软件默认' } };
+  const legacy = withSeriesSetup(original, { dramaMode: '悬疑短剧', style: '' });
+  const followed = withSeriesSetup(original, { dramaMode: '悬疑短剧', followGlobalVisual: true });
+  assert.match(videoPrompt(legacy, legacy.shots[0], global), /旧集介质/);
+  assert.match(videoPrompt(followed, followed.shots[0], global), /软件默认/);
+  assert.doesNotMatch(videoPrompt(followed, followed.shots[0], global), /旧集介质/);
+  for (const prompt of [scriptPrompt(followed), extractCharactersPrompt(followed), directorPrompt(followed), imagePrompt(followed, hero), videoPrompt(followed, followed.shots[0])]) {
+    assert.match(prompt, /【戏种与模式】\n悬疑短剧/);
+  }
+});
+
+test('空间布局只发给当前场景，明确场景无效或未关联时不借其他场景', () => {
+  const linked = { ...scene, sceneLayoutId: 'gate' };
+  const other = { ...scene, id: 'hall', name: '走廊' };
+  const project = withSeriesSetup({ ...makeProject(), assets: [linked, other, hero] }, { sceneLayouts: [{ id: 'gate', name: '布局新名', text: '门在石阶北侧' }] });
+  const shot = { ...project.shots[0], assetIds: [scene.id, other.id] };
+  assert.match(imagePrompt(project, linked), /【全局空间布局】\n布局新名\n门在石阶北侧/);
+  for (const asset of [other, hero, prop]) assert.doesNotMatch(imagePrompt(project, asset), /【全局空间布局】/);
+  assert.match(videoPrompt(project, { ...shot, sceneAssetId: scene.id }), /门在石阶北侧/);
+  assert.match(videoPrompt(project, { ...shot, assetIds: [scene.id] }), /门在石阶北侧/);
+  for (const sceneAssetId of [undefined, other.id, '无效场景']) assert.doesNotMatch(videoPrompt(project, { ...shot, sceneAssetId }), /【全局空间布局】/);
+});
+
+test('旧共享设定图移为共同正文，品类专属要求保持独立', () => {
+  const migrated = migrateTemplateSet({ templates: { image: { blocks: [
+    { id: 'image.three-view', title: '三视图条款', text: '只输出一张三视图。' },
+    { id: 'mine', title: '共同正文', text: '统一打光。' },
+  ] } } })!;
+  assert.equal(migrated.templates!.image, undefined);
+  assert.equal(migrated.imageCommon?.blocks[0].text, '统一打光。');
+  assert.equal(migrated.templates!['image-character']!.blocks[0].id, 'image.character.three-view');
+  for (const asset of [hero, scene, prop]) assert.match(imagePrompt(makeProject(), asset, migrated), /统一打光/);
+  assert.doesNotMatch(imagePrompt(makeProject(), scene, migrated), /三视图/);
+  assert.match(imagePrompt(makeProject(), hero, migrated), /统一打光[\s\S]*三视图/);
+});
+
+test('旧共享副本只存一份；同 id 的已修改副本保留为品类差异', () => {
+  const copy = { id: 'mine', title: '共同条款', text: '统一打光。' };
+  const migrated = migrateTemplateSet({ templates: {
+    'image-character': { blocks: [{ ...copy, shared: true }] },
+    'image-scene': { blocks: [{ ...copy }] },
+    'image-prop': { blocks: [{ ...copy, text: '特写打光。' }] },
+  } })!;
+  assert.deepEqual(migrated.imageCommon!.blocks, [copy]);
+  assert.deepEqual(migrated.templates!['image-character']!.blocks, []);
+  assert.deepEqual(migrated.templates!['image-scene']!.blocks, []);
+  assert.equal(migrated.templates!['image-prop']!.blocks[0].text, '特写打光。');
+  assert.deepEqual(migrateTemplateSet(migrated), migrated);
+});
+
+test('迁移保留共用设定图的旧 Skill，与单类相同绑定时只发送一次', () => {
+  const migrated = migrateTemplateSet({
+    skills: [{ id: 'shared', name: '共用设定图', template: '使用侧光。', kinds: [] }],
+    templates: { image: { blocks: blocks('统一材质。'), skill: 'shared' }, 'image-scene': { blocks: [], skill: 'shared' } },
+  })!;
+  for (const asset of [hero, scene, prop]) {
+    const text = imagePrompt(makeProject(), asset, migrated);
+    assert.match(text, /统一材质/);
+    assert.equal(text.match(/使用侧光/g)?.length, 1);
+  }
+});
+
+test('系列共同正文覆盖与品类差异独立；空覆盖不回落全局', () => {
+  const global: PromptTemplateSet = { imageCommon: { blocks: blocks('全局共同') }, templates: { 'image-scene': { blocks: blocks('全局场景') } } };
+  const project = makeProject({ v: 3, overrides: { imageCommon: { blocks: blocks('历史集覆盖') } } });
+  const actual = imagePrompt(withSeriesSetup(project, { promptConfig: { v: 3, overrides: { imageCommon: { blocks: [] } } } }), scene, global);
+  assert.match(actual, /全局场景/);
+  assert.doesNotMatch(actual, /全局共同|历史集覆盖/);
+  assert.match(imagePrompt(makeProject(), scene, global), /全局共同[\s\S]*全局场景/);
+});
+
+test('当前出厂模板只补真实设定图构图差异，不补旧文本入口或覆盖用户画风', () => {
+  const filled = withFactoryDefaults({ templates: {} });
+  assert.deepEqual(Object.keys(filled.templates!), ['image-character', 'image-scene', 'image-prop']);
+  assert.deepEqual(Object.keys(defaultPromptTemplates.templates!), Object.keys(filled.templates!));
+  assert.doesNotMatch(imagePrompt(makeProject(), hero, defaultPromptTemplates), /3D风格/);
+  assert.deepEqual(defaultSkillLibrary, []);
+});
+
+test('存档走 schema 和迁移时保留旧模板、自定义 Skill 和设定图共同正文', () => {
+  const custom: PromptTemplateSet = {
+    imageCommon: { blocks: blocks('共同画质') }, skills: [{ id: 'old', name: '旧 Skill', template: '旧自定义正文', kinds: ['script'] }],
+    templates: { 'extract-characters': { blocks: blocks('旧提取规则') } },
+  };
+  const saved = savedStudioSchema.parse({ version: 1, projects: [], activeId: null, settings: { ...defaultSettings, promptTemplates: custom } });
+  const restored = migrateSettings(saved.settings).promptTemplates!;
+  assert.deepEqual(restored.skills, custom.skills);
+  assert.deepEqual(restored.imageCommon, custom.imageCommon);
+  assert.deepEqual(restored.templates!['extract-characters'], custom.templates!['extract-characters']);
+  assert.equal(restored.templates!.script, undefined);
+});
+
+test('只有三条真实聊天规则；系列按规则覆盖而非复制全局', () => {
+  assert.deepEqual(chatSkills.map(skill => skill.id), ['novel', 'novel-to-screenplay', 'screenplay-to-storyboard-json']);
+  const global = { builtinSkills: { novel: '全局小说规则', 'novel-to-screenplay': '全局剧本规则' } };
+  const series = { promptConfig: { v: 3 as const, overrides: { builtinSkills: { novel: '系列小说规则' } } } };
+  const body = effectiveTemplateSet(series, global).builtinSkills;
+  assert.match(chatSkillBlock('novel', body), /系列小说规则/);
+  assert.doesNotMatch(chatSkillBlock('novel', body), /全局小说规则/);
+  assert.match(chatSkillBlock('novel-to-screenplay', body), /全局剧本规则/);
+  assert.equal(chatSkillBlock('script', { script: '备份里的旧剧本正文' }), '');
+});
+
+test('分镜固定契约在创作正文之前发送，清空正文也保留契约', () => {
+  const id = 'screenplay-to-storyboard-json';
+  assert.ok(!chatSkills.find(skill => skill.id === id)!.template.includes(storyboardOutputContract));
+  const modified = chatSkillBlock(id, { [id]: '调快节奏' });
+  assert.ok(modified.indexOf(storyboardOutputContract) >= 0);
+  assert.ok(modified.indexOf(storyboardOutputContract) < modified.indexOf('调快节奏'));
+  const empty = chatSkillBlock(id, { [id]: '' }, [id]);
+  assert.ok(empty.includes(storyboardOutputContract));
+  assert.doesNotMatch(empty, /【创作正文】/);
 });

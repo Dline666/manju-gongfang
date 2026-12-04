@@ -134,21 +134,20 @@ try {
     await page.getByText(/还没写固定描述/).first().waitFor({ timeout: 10000 });
 
     // 7b) 三个资产入口各自落到对应分类；这一集只有人物与场景，道具分类该给空态。
-    for (const [label, value, text, count] of [['角色设置', 'character', '人物', 1], ['场景设置', 'scene', '场景', 1], ['道具设置', 'prop', '道具', 0]]) {
+    for (const [label, text, count] of [['角色设置', '角色', 1], ['场景设置', '场景', 1], ['道具设置', '道具', 0]]) {
       await page.getByRole('button', { name: label, exact: true }).click();
       const dialog = page.getByRole('dialog');
-      const picker = dialog.getByLabel('资产分类');
-      await picker.waitFor();
-      assert.equal(await picker.inputValue(), value, `${label} 应定位到「${text}」`);
-      assert.equal(await picker.locator('option:checked').innerText(), text, `${label} 的下拉应显示「${text}」`);
-      assert.equal(await dialog.locator('.asset-row').count(), count, `${label} 该显示 ${count} 个资产`);
+      const categories = dialog.getByRole('group', { name: '资产分类' });
+      const category = categories.getByRole('button', { name: text, exact: true });
+      assert.equal(await category.getAttribute('aria-pressed'), 'true', `${label} 应选中「${text}」`);
+      assert.equal(await dialog.locator('.episode-asset-grid .episode-asset-card').count(), count, `${label} 该显示 ${count} 个资产`);
       await dialog.getByRole('button', { name: '关闭', exact: true }).click();
       await dialog.waitFor({ state: 'hidden' });
     }
     const imageCallsBefore = paidRequests;
     await page.getByRole('button', { name: '角色设置', exact: true }).click();
-    // 「生成设定图」现在在资产详情里：先点开一行，再生成。
-    await page.getByRole('button', { name: /查看.*详情/ }).first().click();
+    // 「生成设定图」在资产详情里：先打开角色详情，再生成。
+    await page.locator('.episode-asset-grid').getByRole('button', { name: '查看沈砚详情', exact: true }).click();
     await page.locator('.lightbox').waitFor();
     await page.getByRole('button', { name: /生成设定图/ }).first().click();
     await page.getByText(/还没有固定描述/).first().waitFor({ timeout: 8000 });
@@ -169,6 +168,35 @@ try {
     await page.reload();
     await page.locator('.shot-table tbody tr').first().waitFor();
     assert.equal(await page.locator('.shot-table tbody tr').count(), 4, '刷新后分镜还在');
+
+    if (width === 1440) {
+      const marker = '原文末尾：钥匙仍在庭院。';
+      const screenplay = '庭院里的分镜测试。'.repeat(1100) + marker;
+      let requestPrompt;
+      await page.route('**/functions/v1/app?action=chat', route => {
+        requestPrompt = route.request().postDataJSON().prompt;
+        return route.fulfill({ json: { ok: true, data: { text: JSON.stringify(payload) } } });
+      });
+      const secondId = await page.evaluate(async ({ seriesId, screenplay }) => {
+        const store = await import(performance.getEntriesByType('resource').map(e => e.name).find(n => n.includes('/src/store/studio.ts')));
+        const second = store.addEpisode(seriesId, '第二集');
+        store.updateEpisode(seriesId, second.id, { screenplay });
+        store.setKey(store.getStudio().settings.scriptProvider, 'fixture-script');
+        return second.id;
+      }, { seriesId: seeded.seriesId, screenplay });
+      await page.goto(`http://127.0.0.1:5173/#/library/${seeded.seriesId}/${secondId}`);
+      await page.getByRole('button', { name: '用本集剧本生成分镜', exact: true }).click();
+      await page.getByRole('button', { name: '导入分镜', exact: true }).click();
+      assert.ok(requestPrompt?.includes(screenplay), '发送给模型的请求应包含整份剧本和末尾标记');
+      await page.getByRole('dialog').getByRole('button', { name: '导入（会覆盖）', exact: true }).click();
+      await page.getByRole('dialog').getByRole('button', { name: '确认覆盖并导入', exact: true }).click();
+      await page.waitForURL(`**/#/library/${seeded.seriesId}/${secondId}`);
+      const episodes = await page.evaluate(() => JSON.parse(localStorage.getItem('manju-studio-v1')).series[0].episodes);
+      assert.equal(episodes[0].shots.length, 4);
+      assert.equal(episodes[1].shots.length, 4);
+      assert.notEqual(episodes[0].shots[0].id, episodes[1].shots[0].id);
+      assert.equal(episodes[1].screenplay, screenplay);
+    }
 
     // 10) 旧 v1 存档自动迁移成「一集一系列」
     const legacyContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -206,7 +234,7 @@ try {
     await legacyContext.close();
 
     assert.deepEqual(errors, []);
-    assert.equal(paidRequests, 0, '整条链路不该发出任何付费请求');
+    assert.equal(paidRequests, width === 1440 ? 1 : 0, '仅桌面直转发出一个已拦截的模拟请求');
     results.push({ width, passed: true, errors, paidRequests });
     await context.close();
   }

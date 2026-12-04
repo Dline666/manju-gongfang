@@ -142,3 +142,15 @@ test('流式：流内断线按「可能已计费」报，不静默当成正常�
     );
   } finally { globalThis.fetch = original; }
 });
+test('流式：正文看似完整，但没有 done 的 EOF 不能作为可保存结果', async () => {
+  seedKey();
+  const stubFetch = stub(() => sseResponse(['{"delta":"看起来写完了。"}']));
+  try {
+    const seen: string[] = [];
+    await assert.rejects(
+      () => api.callApiStream('chat', { provider: 'deepseek', key: 'k', model: 'm', prompt: 'p' }, text => seen.push(text)),
+      (error: unknown) => error instanceof api.ApiError && error.code === 'chat_output_incomplete',
+    );
+    assert.deepEqual(seen, ['看起来写完了。']);
+  } finally { stubFetch.restore(); }
+});

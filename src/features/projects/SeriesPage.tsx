@@ -1,44 +1,21 @@
-import { useMemo, useState } from 'react';
-import { ArrowLeft, ArrowRight, Clapperboard, Film, Mic, Plus, Shapes, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowLeft, ArrowRight, Clapperboard, Plus, Shapes, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ASPECTS, EPISODE_STATUS_LABEL, RESOLUTIONS, episodeDuration, episodeLabel, episodeStatus, sortedEpisodes, type Aspect, type Resolution, type Series } from '../../domain/series';
 import { addEpisode, deleteEpisode, setSeriesAspect, setSeriesResolution, updateSeries, useStudio } from '../../store/studio';
-import { releaseVideos, useMediaUrl } from '../../store/media';
+import { releaseVideos } from '../../store/media';
 import { Button, Empty, Field, Modal, StatusChip } from '../../components/Ui';
-
-const assetKindLabels = { character: '人物', scene: '场景', prop: '道具', voice: '音色' } as const;
-type AssetKind = keyof typeof assetKindLabels;
-
-/**
- * 系列详情：上面是系列设定，下面是集数表，再下面是跨集的「剧集资产」总览。
- *
- * 资产按集存放（每一集有自己的人物/场景/道具），这里只是汇总视图：
- * 同名同 id 的资产去重显示，并列出它在第几集、第几镜出现，方便统一改设定。
- */
+import StyleSetupDialog from '../episode/StyleSetupDialog';
+import SeriesAssetGallery from './SeriesAssetGallery';
 export default function SeriesPage({ series, navigate }: { series: Series; navigate: (route: string) => void }) {
   const [renaming, setRenaming] = useState(false);
+  const [styleOpen, setStyleOpen] = useState(false);
   const [name, setName] = useState(series.name);
   const [adding, setAdding] = useState(false);
   const [title, setTitle] = useState('');
   const [removing, setRemoving] = useState<{ id: string; label: string }>();
   const [tab, setTab] = useState<'episodes' | 'assets'>('episodes');
-  const [kind, setKind] = useState<AssetKind | 'all'>('all');
   const episodes = sortedEpisodes(series);
-
-  const assets = useMemo(() => {
-    const rows = new Map<string, { id: string; kind: AssetKind; name: string; description: string; imageId?: string; episodes: Set<number>; shots: Set<number> }>();
-    for (const episode of episodes) {
-      for (const asset of episode.assets) {
-        const row = rows.get(asset.id) ?? { id: asset.id, kind: asset.kind, name: asset.name, description: asset.description, imageId: asset.imageId, episodes: new Set(), shots: new Set() };
-        if (!row.imageId && asset.imageId) row.imageId = asset.imageId;
-        if (!row.description && asset.description) row.description = asset.description;
-        row.episodes.add(episode.number);
-        for (const shot of episode.shots) if (shot.assetIds.includes(asset.id) || shot.dialogues.some(line => line.speakerId === asset.id)) row.shots.add(shot.number);
-        rows.set(asset.id, row);
-      }
-    }
-    return [...rows.values()].filter(row => kind === 'all' || row.kind === kind);
-  }, [episodes, kind]);
 
   const totalShots = episodes.reduce((total, episode) => total + episode.shots.length, 0);
   const totalSeconds = episodes.reduce((total, episode) => total + episodeDuration(episode), 0);
@@ -74,11 +51,16 @@ export default function SeriesPage({ series, navigate }: { series: Series; navig
             {RESOLUTIONS.map(value => <option key={value} value={value}>{value}</option>)}
           </select>
         </Field>
-        <Field label="风格" hint="风格定义会逐字进入每一镜的提示词，不要在这里写具体剧情。">
-          <textarea rows={3} value={series.style ?? ''} onChange={event => updateSeries(series.id, { style: event.target.value })} placeholder="例如：东方玄幻水墨，冷青灰调，颗粒质感" />
+        <Field label="生成规则" hint="本系列的设定图与视频使用同一份画风。">
+          <div className="row wrap">
+            <Button variant="secondary" size="sm" onClick={() => setStyleOpen(true)}>风格设置</Button>
+            <Button variant="ghost" size="sm" onClick={() => navigate(`settings/templates?scope=project&series=${encodeURIComponent(series.id)}`)}>系列提示词规则</Button>
+          </div>
         </Field>
       </div>
     </section>
+
+    <StyleSetupDialog open={styleOpen} series={series} onClose={() => setStyleOpen(false)} />
 
     <div className="row tight series-tabs" role="tablist" aria-label="系列内容">
       <button role="tab" aria-selected={tab === 'episodes'} className={`series-tab ${tab === 'episodes' ? 'is-active' : ''}`} onClick={() => setTab('episodes')}><Clapperboard size={15} /> 集数</button>
@@ -109,17 +91,8 @@ export default function SeriesPage({ series, navigate }: { series: Series; navig
     </section>}
 
     {tab === 'assets' && <section className="panel stack">
-      <div className="section-title">
-        <h2>剧集资产</h2>
-        <div className="row wrap" role="group" aria-label="资产分类">
-          <button className={`chip ${kind === 'all' ? 'is-active' : ''}`} onClick={() => setKind('all')}>全部</button>
-          {(Object.keys(assetKindLabels) as AssetKind[]).map(value => <button key={value} className={`chip ${kind === value ? 'is-active' : ''}`} onClick={() => setKind(value)}>{assetKindLabels[value]}</button>)}
-        </div>
-      </div>
-      <p className="small muted">资产按集存放，这里是跨集汇总。同名资产只显示一次，并标出它出现在哪些集、哪些镜。</p>
-      {assets.length === 0
-        ? <Empty title="还没有资产" text="先在某一集导入分镜，资产会从分镜 JSON 的登记表里自动建好。" />
-        : <div className="asset-grid">{assets.map(asset => <AssetRow key={`${asset.kind}-${asset.id}`} asset={asset} />)}</div>}
+      <h2>剧集资产</h2>
+      <SeriesAssetGallery key={series.id} series={series} navigate={navigate} />
     </section>}
 
     <Modal open={renaming} onClose={() => setRenaming(false)} title="重命名系列" description="只改显示名称，集数与分镜不受影响。">
@@ -149,17 +122,4 @@ export default function SeriesPage({ series, navigate }: { series: Series; navig
       </div>
     </Modal>
   </div>;
-}
-
-function AssetRow({ asset }: { asset: { id: string; kind: AssetKind; name: string; description: string; imageId?: string; episodes: Set<number>; shots: Set<number> } }) {
-  const { url, missing } = useMediaUrl(asset.imageId);
-  const Icon = asset.kind === 'character' ? Shapes : asset.kind === 'scene' ? Film : asset.kind === 'voice' ? Mic : Shapes;
-  return <article className="asset-card">
-    <div className={`asset-thumb compact-media-thumbnail${missing ? ' is-missing' : ''}`} title={missing ? '本机没有这张图了：浏览器清理过本地存储' : undefined}>{url ? <img src={url} alt={`${asset.name} 设定图`} /> : <Icon size={22} strokeWidth={1.3} />}</div>
-    <div className="min-w-0 grow">
-      <div className="row between gap-2 asset-card-head"><strong className="truncate">{asset.name}</strong><span className="tag subtle">{assetKindLabels[asset.kind]}</span></div>
-      <p className="small muted asset-desc">{asset.description || '还没有固定描述，生成前需要补上。'}</p>
-      <p className="small muted">{asset.episodes.size ? `第 ${[...asset.episodes].sort((a, b) => a - b).join('、')} 集` : '未出现'}{asset.shots.size ? ` · 镜 ${[...asset.shots].sort((a, b) => a - b).join('、')}` : ''}</p>
-    </div>
-  </article>;
 }

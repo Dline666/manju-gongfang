@@ -1,3 +1,4 @@
+import { CHAT_PROMPT_LIMIT } from '../../functions/generationRules';
 import { getStudio, setProviderStatus } from '../store/studio';
 import { endpointById, modelFor } from './endpoints';
 import type { Capability, ProviderStatus } from '../domain/types';
@@ -22,6 +23,9 @@ const messages: Record<string, string> = {
   invalid_screenplay: '剧本结构或时长不符合要求（需要四部分结构、每个动作与对白块都标注【镜头】和时长），请修改主题或原文后重新生成。',
   invalid_director: '导演分镜结构不完整，请检查后重试，或改用本地补全。',
   invalid_assets: '资产提取结果或逐镜关联不完整，现有剧本与资产未被修改。',
+  chat_prompt_too_long: `聊天请求超过 ${CHAT_PROMPT_LIMIT} 字符上限（含 Skill 和上下文），请缩短后再试；原文未截断。`,
+  chat_output_incomplete: '模型输出未完成，不能保存或导入。请先到平台确认是否计费，再重试。',
+  chat_output_too_long: '模型回复超出聊天记录保存上限，不能保存或导入。请缩短原文后重试。',
   invalid_chat: '模型这次没有返回可用文本（可能被内容策略拦截或输出被截断）。请改一句说法再试，这次不计入作品内容。',
   submission_unknown: '未收到服务商明确结果，请先检查已有任务，避免重复付费。',
   upstream_unreachable: '连不上模型服务商：请求没有发出。请检查网络，以及 .env 里配置的 HTTP_PROXY / HTTPS_PROXY 是否可用。',
@@ -46,6 +50,7 @@ const hints = {
 };
 export function hintFor(code: string, status = 0): string | undefined {
   if (code === 'unknown_action') return hints.route;
+  if (code === 'chat_prompt_too_long' || code === 'chat_output_incomplete' || code === 'chat_output_too_long') return undefined;
   // 这是「返回格式不对」或本地服务内部错误，不是上游暂时不可用；说成稍后重试会误导。
   if (code === 'invalid_upstream_response' || code === 'upstream_too_large' || code === 'internal_error') return undefined;
   if (status === 401 || code === 'invalid_key' || code === 'provider_auth_failed') return hints.credential;
@@ -106,13 +111,16 @@ export function supportsImageReference(provider: string, model = ''): boolean {
   if (protocol === 'siliconflow') return /(?:edit|kontext)/i.test(model.slice(model.indexOf('/') + 1));
   return protocol === 'openai' || protocol === 'seedream' || protocol === 'openai-compatible';
 }
-async function request(action: string, payload: object, signal?: AbortSignal) {
+export function encodeApiBody(action: string, payload: object) {
   const body: Record<string, unknown> = { ...payload };
   // endpointId 只用于本地记账，不发给后端（后端按 provider 协议分派）。
   delete body.endpointId;
   if (['voices', 'video-status', 'video-download'].includes(action)) delete body.model;
+  return JSON.stringify(body);
+}
+async function request(action: string, payload: object, signal?: AbortSignal) {
   let response: Response;
-  try { response = await fetch(`/functions/v1/app?action=${encodeURIComponent(action)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', signal }); }
+  try { response = await fetch(`/functions/v1/app?action=${encodeURIComponent(action)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: encodeApiBody(action, payload), credentials: 'same-origin', signal }); }
   catch (error) { if (signal?.aborted) throw error; throw new ApiError('submission_unknown'); }
   if (!response.ok) {
     const error = await response.json().catch(() => null);
@@ -164,7 +172,9 @@ export async function callApiStream(
     if (!type.includes('text/event-stream')) {
       const result = await response.json().catch(() => null);
       if (!result || result.ok !== true) throw new ApiError(result?.error || 'submission_unknown');
-      const text = String(result.data?.text ?? '');
+      const text = result.data?.text;
+      if (signal?.aborted) throw new ApiError('request_aborted');
+      if (typeof text !== 'string' || !text.trim()) throw new ApiError('invalid_chat');
       onDelta(text);
       recordStatus('available');
       return { text };
@@ -174,30 +184,34 @@ export async function callApiStream(
     const decoder = new TextDecoder();
     let buffer = '';
     let text = '';
-    let failed: ApiError | undefined;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let newline = buffer.indexOf('\n');
-      while (newline >= 0) {
-        const line = buffer.slice(0, newline).replace(/\r$/, '');
-        buffer = buffer.slice(newline + 1);
-        newline = buffer.indexOf('\n');
-        if (!line.startsWith('data:')) continue;
-        const raw = line.slice(5).trim();
-        if (!raw) continue;
-        let event: { delta?: unknown; done?: unknown; error?: unknown; detail?: unknown };
-        try { event = JSON.parse(raw); } catch { continue; }
-        // 流已经开始（HTTP 200），错误只能写在流里：记住它，等流结束再抛。
-        if (typeof event.error === 'string') { failed = new ApiError(event.error, 502, undefined, typeof event.detail === 'string' ? event.detail : undefined); continue; }
-        if (typeof event.delta === 'string' && event.delta) { text += event.delta; onDelta(text); }
-        if (event.done === true) break;
+    let completed = false;
+    try {
+      while (!completed) {
+        const { done, value } = await reader.read();
+        if (signal?.aborted) throw new ApiError('request_aborted');
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newline = buffer.indexOf('\n');
+        while (newline >= 0) {
+          const line = buffer.slice(0, newline).replace(/\r$/, '');
+          buffer = buffer.slice(newline + 1);
+          newline = buffer.indexOf('\n');
+          if (!line.startsWith('data:')) continue;
+          const raw = line.slice(5).trim();
+          if (!raw) continue;
+          let event: { delta?: unknown; done?: unknown; error?: unknown; detail?: unknown };
+          try { event = JSON.parse(raw); } catch { throw new ApiError('chat_output_incomplete'); }
+          if (!event || typeof event !== 'object') throw new ApiError('chat_output_incomplete');
+          if (typeof event.error === 'string') throw new ApiError(event.error, 502, undefined, typeof event.detail === 'string' ? event.detail : undefined);
+          if (typeof event.delta === 'string' && event.delta) { text += event.delta; onDelta(text); }
+          if (event.done === true) { completed = true; break; }
+        }
       }
-      if (failed) break;
+    } finally {
+      void reader.cancel().catch(() => {});
     }
-    void reader.cancel().catch(() => {});
-    if (failed) throw failed;
+    if (signal?.aborted) throw new ApiError('request_aborted');
+    if (!completed) throw new ApiError('chat_output_incomplete');
     if (!text.trim()) throw new ApiError('invalid_chat');
     recordStatus('available');
     return { text };

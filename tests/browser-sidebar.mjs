@@ -66,7 +66,7 @@ try {
     });
     assert.equal(await header.evaluate(el => el.getBoundingClientRect().top), top, '品牌行不应上下跳动');
     assert.ok(Math.abs(geometry.center - geometry.toggle) <= 1, '切换按钮应居中');
-    assert.ok(geometry.fits && geometry.items.length === 4);
+    assert.ok(geometry.fits && geometry.items.length === 5);
     for (const item of geometry.items) {
       assert.ok(item.fits && Math.abs(item.width - item.height) <= 2, `导航项应为栏内方块：${JSON.stringify(item)}`);
       assert.ok(Math.abs(item.center - geometry.center) <= 2, `图标应居中：${JSON.stringify(item)}`);
@@ -85,6 +85,14 @@ try {
     await page.keyboard.press('Space');
     await expectWidth(page, 72);
     await expect(toggle).toBeFocused();
+
+    const assets = sidebar.getByRole('button', { name: '系列资产', exact: true });
+    await expect(assets).toHaveAttribute('title', '系列资产');
+    await assets.focus();
+    await expect(assets).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/#\/assets$/);
+    await expect(assets).toHaveAttribute('aria-current', 'page');
 
     const library = sidebar.getByRole('button', { name: '作品集', exact: true });
     await expect(library).toHaveAttribute('title', '作品集');
@@ -156,9 +164,10 @@ try {
   await expect(drawer).toBeVisible();
   await expect(drawer.locator('.brand-text')).toBeVisible();
   await expect(drawer.locator('.sidebar-toggle')).toHaveCount(0);
-  await drawer.getByRole('button', { name: '作品集', exact: true }).click();
+  await drawer.getByRole('button', { name: '系列资产', exact: true }).click();
   await expect(drawer).toBeHidden();
-  await expect(mobile).toHaveURL(/#\/library$/);
+  await expect(mobile).toHaveURL(/#\/assets$/);
+  await expect(mobile.getByRole('heading', { name: '还没有系列' })).toBeVisible();
   assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), '手机不应横向溢出');
   await phone.close();
   results.push({ width: 390, passed: true });

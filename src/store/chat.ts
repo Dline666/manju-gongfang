@@ -1,5 +1,22 @@
 import { useSyncExternalStore } from 'react';
 import { uid, type SkillId } from '../domain/types';
+import type { Series } from '../domain/series';
+import { CHAT_PROMPT_LIMIT } from '../../functions/generationRules';
+import { ApiError, callApiStream, errorMessage, type credentials } from '../lib/api';
+import { chatSkills } from '../lib/skills';
+import { finishJob, startJob, updateJob } from './jobs';
+
+export type EpisodeTarget = { seriesId: string; episodeId: string };
+
+export function resolveEpisodeTarget(series: Series[], target?: Partial<EpisodeTarget> | null) {
+  const owner = series.find(item => item.id === target?.seriesId);
+  const episode = owner?.episodes.find(item => item.id === target?.episodeId);
+  return owner && episode ? { series: owner, episode } : undefined;
+}
+
+export function episodeTargetLabel(series: Series, episode: Series['episodes'][number]) {
+  return `${series.name} · 第${episode.number}集${episode.title ? ` ${episode.title}` : ''}`;
+}
 
 /**
  * 聊天室会话。
@@ -17,6 +34,8 @@ export interface ChatMessage {
   skill?: SkillId;
   /** 失败标记：失败的消息也要留在会话里，用户才知道刚才发生了什么。 */
   error?: boolean;
+  /** 发送时明确选定的落点；之后切会话或重新绑定都不会改变。 */
+  target?: EpisodeTarget;
 }
 
 export interface ChatSession {
@@ -36,7 +55,7 @@ const STORAGE_KEY = 'manju-chat-v1';
 /** 会话数量上限：聊天记录是文本，但也不能无限增长。 */
 const SESSION_LIMIT = 50;
 /** 单条消息上限（字符）：分镜 JSON 会长，小说也长，给足但仍设上限。 */
-export const MESSAGE_LIMIT = 60_000;
+export const MESSAGE_LIMIT = CHAT_PROMPT_LIMIT;
 
 interface ChatState {
   sessions: ChatSession[];
@@ -79,10 +98,12 @@ export function useChat() {
   return useSyncExternalStore(listener => { listeners.add(listener); return () => listeners.delete(listener); }, getChat);
 }
 
-export function createSession(title = '新对话'): ChatSession {
+export function createSession(title = '新对话', target?: EpisodeTarget): ChatSession {
   const date = new Date().toISOString();
-  const session: ChatSession = { id: uid(), title, createdAt: date, updatedAt: date, messages: [] };
-  state = { ...state, sessions: [session, ...state.sessions].slice(0, SESSION_LIMIT), activeId: session.id };
+  const session: ChatSession = { id: uid(), title, createdAt: date, updatedAt: date, messages: [], ...target };
+  const sessions = [session, ...state.sessions];
+  state = { ...state, sessions: sessions.slice(0, SESSION_LIMIT), activeId: session.id };
+  for (const removed of sessions.slice(SESSION_LIMIT)) forgetChatRuntime(removed.id);
   emit();
   return session;
 }
@@ -96,6 +117,7 @@ export function openSession(id: string) {
 export function deleteSession(id: string) {
   const sessions = state.sessions.filter(session => session.id !== id);
   state = { ...state, sessions, activeId: state.activeId === id ? null : state.activeId };
+  forgetChatRuntime(id);
   emit();
 }
 
@@ -123,7 +145,8 @@ export function setSessionTarget(id: string, seriesId: string | undefined, episo
 }
 
 export function appendMessage(id: string, message: Omit<ChatMessage, 'id' | 'createdAt'>): ChatMessage {
-  const full: ChatMessage = { ...message, id: uid(), createdAt: new Date().toISOString(), text: message.text.slice(0, MESSAGE_LIMIT) };
+  if (message.text.length > MESSAGE_LIMIT) throw new RangeError('聊天消息超过保存上限');
+  const full: ChatMessage = { ...message, id: uid(), createdAt: new Date().toISOString() };
   state = {
     ...state,
     sessions: state.sessions.map(session => {
@@ -147,7 +170,7 @@ export function appendMessage(id: string, message: Omit<ChatMessage, 'id' | 'cre
  * 按会话分开存：两三个会话同时跑是正常用法，共用一个槽位会让后开始的那条
  * 直接把前一条的字覆盖掉，而且切换会话时看到的是别人的正文。
  */
-const drafts = new Map<string, { messageId: string; text: string }>();
+const drafts = new Map<string, { messageId: string; text: string; source?: ChatMessage }>();
 const draftListeners = new Set<() => void>();
 function emitDrafts() { draftListeners.forEach(listener => listener()); }
 export function subscribeDrafts(listener: () => void) {
@@ -165,8 +188,8 @@ export function useDraft(sessionId: string | null | undefined) {
     () => draftFor(sessionId),
   );
 }
-export function setDraft(sessionId: string, messageId: string, text: string) {
-  drafts.set(sessionId, { messageId, text });
+export function setDraft(sessionId: string, messageId: string, text: string, source?: ChatMessage) {
+  drafts.set(sessionId, { messageId, text, ...(source ? { source } : {}) });
   emitDrafts();
 }
 export function clearDraft(sessionId: string) {
@@ -192,10 +215,11 @@ export function removeMessage(sessionId: string, messageId: string) {
 
 /** 流式/追加更新最后一条助手消息（本次实现是一次性写入，保留这个口子便于以后接流式）。 */
 export function updateMessage(sessionId: string, messageId: string, patch: Partial<Pick<ChatMessage, 'text' | 'error'>>) {
+  if ((patch.text?.length ?? 0) > MESSAGE_LIMIT) throw new RangeError('聊天消息超过保存上限');
   state = {
     ...state,
     sessions: state.sessions.map(session => session.id === sessionId
-      ? { ...session, messages: session.messages.map(message => message.id === messageId ? { ...message, ...patch, ...(patch.text !== undefined ? { text: patch.text.slice(0, MESSAGE_LIMIT) } : {}) } : message) }
+      ? { ...session, messages: session.messages.map(message => message.id === messageId ? { ...message, ...patch } : message) }
       : session),
   };
   emit();
@@ -206,8 +230,78 @@ export function markSavedTo(sessionId: string, seriesId: string, episodeId: stri
   setSessionTarget(sessionId, seriesId, episodeId);
 }
 
+export type ChatSend = { text: string; prompt: string; skill?: SkillId; target?: EpisodeTarget; auth: ReturnType<typeof credentials> };
+
+type ComposerState = {
+  text: string;
+  failure?: { message: string; hint?: string };
+  controller?: AbortController;
+};
+// 跟随会话而不是页面：路由卸载只取消订阅，不中断请求，也不丢输入。
+const composers = new Map<string, ComposerState>();
+const emptyComposer: ComposerState = { text: '' };
+function composerFor(id: string) { return composers.get(id) ?? emptyComposer; }
+function patchComposer(id: string, patch: Partial<ComposerState>) {
+  composers.set(id, { ...composerFor(id), ...patch });
+  emitDrafts();
+}
+export function useChatComposer(id: string) {
+  return useSyncExternalStore(subscribeDrafts, () => composerFor(id));
+}
+export function setChatInput(id: string, text: string) { patchComposer(id, { text }); }
+export function setChatFailure(id: string, failure: ComposerState['failure']) { patchComposer(id, { failure }); }
+export function isChatSending(id: string) { return Boolean(composerFor(id).controller); }
+export function stopChatSend(id: string) { composerFor(id).controller?.abort(); }
+
+function forgetChatRuntime(id: string) {
+  stopChatSend(id);
+  composers.delete(id);
+  drafts.delete(id);
+  // 删除、淘汰与重置会话都会随后 emit()，让页面切到新的会话快照。
+}
+
+export async function runChatSend(id: string, { text, prompt, skill, target, auth }: ChatSend, fromComposer = false) {
+  if (isChatSending(id) || !state.sessions.some(item => item.id === id)) return;
+  const controller = new AbortController();
+  patchComposer(id, { controller, failure: undefined, ...(fromComposer ? { text: '' } : {}) });
+  const name = chatSkills.find(item => item.id === skill)?.name;
+  const jobId = startJob({ kind: 'script', label: name ? `${name} · 生成中` : '聊天生成中' });
+  const messageId = uid();
+  try {
+    const source = appendMessage(id, { role: 'user', text, skill, target });
+    updateJob(jobId, { detail: `模型 ${auth.model} 正在生成` });
+    let started = false;
+    const data = await callApiStream('chat', { ...auth, prompt }, accumulated => {
+      if (accumulated.length > MESSAGE_LIMIT) throw new ApiError('chat_output_too_long');
+      if (!started) { started = true; updateJob(jobId, { detail: '已收到首段，正在续写' }); }
+      setDraft(id, messageId, accumulated, source);
+    }, controller.signal);
+    if (controller.signal.aborted) throw new ApiError('request_aborted');
+    appendMessage(id, { role: 'assistant', text: data.text, skill, target });
+    finishJob(jobId, 'done');
+  } catch (caught) {
+    const error = caught instanceof ApiError ? caught : new ApiError('internal_error', 0, undefined, errorMessage(caught));
+    if (composerFor(id).controller === controller) {
+      const message = errorMessage(error);
+      const partial = draftFor(id)?.text.trim();
+      const suffix = `\n\n（输出中断：${message}）`;
+      // 半截只留在聊天中供排查，不给保存、导入或继续转换的入口。
+      appendMessage(id, { role: 'assistant', text: partial ? `${partial.slice(0, MESSAGE_LIMIT - suffix.length)}${suffix}` : `这次生成没有完成：${message}`, error: true, skill, target });
+      patchComposer(id, { failure: { message, hint: error.hint }, text: composerFor(id).text.trim() ? composerFor(id).text : text });
+    }
+    finishJob(jobId, controller.signal.aborted ? 'canceled' : 'failed', error.code);
+  } finally {
+    if (composerFor(id).controller === controller) {
+      clearDraft(id);
+      patchComposer(id, { controller: undefined });
+    }
+  }
+}
+
 /** 仅供测试：清空会话状态。 */
 export function resetChat() {
+  for (const id of composers.keys()) forgetChatRuntime(id);
+  drafts.clear();
   state = { sessions: [], activeId: null, storageError: null };
   emit();
 }

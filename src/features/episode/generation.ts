@@ -6,12 +6,13 @@ import type { PromptTemplateSet } from '../../domain/types';
 import { getStudio, setAssetImage, updateEpisode } from '../../store/studio';
 import { releaseVideo, setVideo } from '../../store/media';
 import { ApiError, callApi, callBinary, credentials, errorMessage, type ImageResult } from '../../lib/api';
-import { videoPrompt, imagePrompt, fixedDescription, referenceText } from '../../lib/prompts';
+import { videoPrompt, imagePrompt, fixedDescription } from '../../lib/prompts';
+import { PROMPT_LIMITS } from '../../lib/promptSpec';
 import { withSeriesSetup } from '../../lib/promptScope';
 import { fixedHash, generatedImageBlob, validateImage } from '../../lib/imageFile';
 import { modelFor } from '../../lib/endpoints';
-import { shotAttachments } from '../../lib/shotAttachments';
-import { validateProject } from '../../domain/validation';
+import { shotAttachments, type AttachmentPlan } from '../../lib/shotAttachments';
+import { preflightVideoBatch, type VideoDraft } from './videoBatch';
 import { referenceAssetFor, splitFormName } from './assetForms';
 import { joinSpeech } from '../../lib/dubbing';
 import { putMedia, getMedia, blobDataUrl, mediaDuration } from '../../store/media';
@@ -60,7 +61,15 @@ type Batch = {
   revision: number;
   provider: string;
   model: string;
-  prompts: Record<string, string>;
+  drafts: VideoDraft[];
+  templates?: PromptTemplateSet;
+  style: Series['style'];
+  dramaMode: Series['dramaMode'];
+  followGlobalVisual: Series['followGlobalVisual'];
+  sceneLayouts: Series['sceneLayouts'];
+  config: Series['promptConfig'];
+  assets: Episode['assets'];
+  episodeConfig: Episode['promptConfig'];
   speech: Record<string, ReturnType<typeof speechLines>>;
 };
 
@@ -78,6 +87,9 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
   const [batch, setBatch] = useState<Batch>();
   const [busy, setBusy] = useState(false);
   const [queryError, setQueryError] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [batchIssues, setBatchIssues] = useState<Record<string, string[]>>({});
+  const submitting = useRef(false);
   const stop = useRef(false);
   const pollRef = useRef(false);
 
@@ -148,53 +160,84 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
     return () => { active = false; clearTimeout(timer); };
   }, [seriesId, episodeId]);
 
-  function defaultPrompt(shot: Shot, templates?: PromptTemplateSet) {
-    // 系列级的模板覆盖与风格要落到这一集上，否则在「设置 → 模板」里改的东西到这一页等于没改。
-    return videoPrompt(withSeriesSetup(episode, series), { ...shot, audioMode: shot.dialogues.some(line => line.text.trim()) ? 'dubbing' : 'silent' }, templates);
+  function defaultPrompt(shot: Shot, templates?: PromptTemplateSet, plan?: AttachmentPlan) {
+    return videoPrompt(withSeriesSetup(episode, series), { ...shot, audioMode: shot.dialogues.some(line => line.text.trim()) ? 'dubbing' : 'silent' }, templates, plan);
   }
 
-  /** 提交前先在本地把所有会导致付费失败的原因查一遍：参考图、音色、时长、模型。 */
+  function videoDraft(shot: Shot, templates?: PromptTemplateSet, selection?: string[], note = ''): VideoDraft {
+    const plan = shotAttachments(episode.assets, shot, selection);
+    const prompt = [defaultPrompt(shot, templates, plan), note.trim() ? `本次补充：${note.trim()}` : ''].filter(Boolean).join('\n\n');
+    return { shot, plan, prompt, selection, note };
+  }
+
   function prepare(kind: 'video' | 'speech', ids: string[]) {
-    if (busy) { toast.error('上一批任务还在进行，请等它结束后再提交。'); return; }
-    const state = getStudio();
+    if (submitting.current) { toast.error('上一批任务还在进行，请等它结束后再提交。'); return; }
+    const { settings } = getStudio();
     try {
-      const provider = state.settings.videoProvider;
-      // 先查内容，再查 Key：内容问题是用户当下就能改的，
-      // 「没有 Key」只说明还没配置账号，先报它会把更要紧的问题盖住。
-      if (kind === 'video') {
-        const issues = validateProject(episode);
-        if (issues.length) throw new Error(issues.join('；'));
-        // 资产未锁定就生成视频，后续改设定会让成片对不上：先拦一次。
-        const unlocked = episode.assets.filter(asset => asset.kind !== 'voice' && !asset.lock.trim() && episode.shots.some(shot => shot.assetIds.includes(asset.id)));
-        if (unlocked.length) throw new Error(`这些资产还没写固定描述，锁不住一致性：${unlocked.map(asset => asset.name).join('、')}。请先在剧集资产里补上。`);
+      const provider = settings.videoProvider;
+      const shots = episode.shots.filter(shot => ids.includes(shot.id));
+      if (!shots.length) throw new Error('请至少选择一个镜头。');
+      const drafts = kind === 'video' ? shots.map(shot => videoDraft(shot, settings.promptTemplates)) : [];
+      for (const { shot } of drafts) {
+        const unlocked = [...new Set([...shot.assetIds, ...shot.references.map(ref => ref.assetId)])].flatMap(id => {
+          const asset = episode.assets.find(item => item.id === id);
+          return !asset || (asset.kind !== 'voice' && !asset.lock.trim()) ? [asset?.name ?? id] : [];
+        });
+        if (unlocked.length) throw new Error(`第${shot.number}镜这些资产还没写固定描述：${unlocked.join('、')}。请先在剧集资产里补上。`);
       }
       credentials(kind === 'video' ? provider : 'minimax', kind === 'video' ? 'video' : 'speech');
-      const prompts: Record<string, string> = {};
-      const speech: Record<string, ReturnType<typeof speechLines>> = {};
-      for (const id of ids) {
-        const shot = episode.shots.find(item => item.id === id)!;
-        if (kind === 'video') {
-          const text = defaultPrompt(shot, state.settings.promptTemplates);
-          if (!text.trim()) throw new Error('提示词不能为空：请在提示词设置里添加内容。');
-          prompts[id] = text;
-        } else {
-          speech[id] = speechLines(episode, shot);
-        }
-      }
-      setBatch({
-        kind, ids, revision,
-        provider,
-        model: kind === 'video' ? modelFor(state.settings, provider, 'video') : state.settings.speechModel,
-        prompts, speech,
+      setBatchIssues({});
+      setBatch({ kind, ids: shots.map(shot => shot.id), revision, provider,
+        model: kind === 'video' ? modelFor(settings, provider, 'video') : settings.speechModel,
+        templates: settings.promptTemplates, style: series.style, dramaMode: series.dramaMode, followGlobalVisual: series.followGlobalVisual, sceneLayouts: series.sceneLayouts,
+        config: series.promptConfig, assets: episode.assets, episodeConfig: episode.promptConfig, drafts,
+        speech: kind === 'speech' ? Object.fromEntries(shots.map(shot => [shot.id, speechLines(episode, shot)])) : {},
       });
-    } catch (error) {
-      toast.error(errorMessage(error));
-    }
+    } catch (error) { toast.error(errorMessage(error)); }
+  }
+
+  function editDraft(id: string, change: (draft: VideoDraft) => { selection?: string[]; note: string }) {
+    setBatchIssues({});
+    setBatch(previous => previous && { ...previous, drafts: previous.drafts.map(draft => {
+      if (draft.shot.id !== id) return draft;
+      const { selection, note } = change(draft);
+      return videoDraft(draft.shot, previous.templates, selection, note);
+    }) });
+  }
+
+  function batchStillCurrent(current: Batch) {
+    const state = getStudio();
+    const liveSeries = state.series.find(item => item.id === seriesId);
+    const live = liveSeries?.episodes.find(item => item.id === episodeId);
+    return live?.revision === current.revision && live.assets === current.assets && live.promptConfig === current.episodeConfig
+      && current.ids.every(id => live.shots.some(shot => shot.id === id)) && liveSeries?.style === current.style && liveSeries?.promptConfig === current.config
+      && liveSeries?.dramaMode === current.dramaMode && liveSeries?.followGlobalVisual === current.followGlobalVisual && liveSeries?.sceneLayouts === current.sceneLayouts
+      && state.settings.promptTemplates === current.templates && state.settings.videoProvider === current.provider
+      && modelFor(state.settings, current.provider, 'video') === current.model;
   }
 
   async function run() {
-    if (!batch) return;
+    if (!batch || submitting.current) return;
     const current = batch;
+    submitting.current = true;
+    let payloads: Awaited<ReturnType<typeof preflightVideoBatch>>['payloads'];
+    if (current.kind === 'video') {
+      setChecking(true);
+      try {
+        if (!batchStillCurrent(current)) throw new Error('分镜、素材或模型设置已更改，请关闭并重新确认。');
+        const auth = credentials(current.provider, 'video');
+        const preflight = await preflightVideoBatch(current.drafts, auth, async id => {
+          const blob = await getMedia(id);
+          return blob ? blobDataUrl(blob) : undefined;
+        });
+        if (!batchStillCurrent(current) || credentials(current.provider, 'video').key !== auth.key) throw new Error('分镜、素材或模型设置已更改，请关闭并重新确认。');
+        setBatchIssues(preflight.issues);
+        payloads = preflight.payloads;
+        if (!payloads) return;
+      } catch (error) { toast.error(errorMessage(error)); return; }
+      finally { setChecking(false); submitting.current = false; }
+    }
+    submitting.current = true;
     setBatch(undefined);
     setBusy(true);
     stop.current = false;
@@ -210,30 +253,18 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
         if (!shot) throw new Error('本集内容已发生变化，剩余任务未提交，请重新确认。');
         updateJob(jobId, { detail: `正在处理镜头 ${shot.number}` });
         if (current.kind === 'video') {
-          const settings = getStudio().settings;
-          if (settings.videoProvider !== current.provider || modelFor(settings, current.provider, 'video') !== current.model) {
-            throw new Error('视频模型设置已改变，剩余任务未提交，请重新确认。');
-          }
-          if (!current.prompts[id]?.trim()) throw new Error(`镜头 ${shot.number} 的视频提示词为空，剩余任务未提交。`);
+          if (!batchStillCurrent(current)) throw new Error('分镜、素材或模型设置已更改，剩余任务未提交。');
           if (shot.task && ['queued', 'running', 'submitting'].includes(shot.task.status)) continue;
-          const images: { url: string; role: 'reference_image' | 'first_frame' | 'last_frame' }[] = [];
-          // 顺序必须和提示词里的「图N」逐条对应：两处都读 shotAttachments。
-          const plan = shotAttachments(episode.assets, shot);
-          for (const attachment of plan.attached) {
-            const image = await getMedia(attachment.imageId);
-            if (!image) throw new Error(`镜头 ${shot.number} 的「${attachment.name}」图不在本机，请重新生成或上传。`);
-            images.push({ url: await blobDataUrl(image), role: attachment.role });
-          }
-          if (!images.length) toast(`镜头 ${shot.number} 没有可发送的附件图，画面将完全按文字生成。`);
+          if (shot.task?.status === 'unknown') throw new Error(`第${shot.number}镜上次提交结果未知，请先到原平台核对。`);
+          const payload = payloads!.get(id)!;
+          if (credentials(current.provider, 'video').key !== payload.key) throw new Error('视频服务密钥已更改，剩余任务未提交。');
           const task: VideoTask = {
             provider: current.provider === 'minimax' ? 'minimax' : 'seedance',
             model: current.model, status: 'submitting', revision: current.revision, createdAt: new Date().toISOString(),
           };
           patchShot(seriesId, episodeId, id, { task });
           try {
-            const result = await callApi<{ id: string; status: 'queued' }>('video-create', {
-              ...credentials(current.provider, 'video'), model: current.model, prompt: current.prompts[id], duration: shot.duration, images,
-            });
+            const result = await callApi<{ id: string; status: 'queued' }>('video-create', payload);
             if (currentShot(episodeId, id, undefined, seriesId)?.task?.createdAt === task.createdAt) {
               patchShot(seriesId, episodeId, id, { task: { ...task, id: result.id, status: 'queued' } });
             }
@@ -272,6 +303,7 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
       toast.error(errorMessage(error));
     } finally {
       setBusy(false);
+      submitting.current = false;
     }
   }
 
@@ -331,7 +363,7 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
    * quiet：批量调用时用——不自己弹提示、不另开任务窗，出错抛给外层汇总；
    * jobId/signal 由批量传入，好让一个任务窗管住整批、一次取消停掉全部。
    */
-  async function generateAssetImage(assetId: string, promptText?: string, settings?: { quiet?: boolean; signal?: AbortSignal; jobId?: string }) {
+  async function generateAssetImage(assetId: string, settings?: { quiet?: boolean; signal?: AbortSignal; jobId?: string }) {
     const quiet = settings?.quiet === true;
     const ownJob = !settings?.jobId;
     const state = getStudio();
@@ -339,7 +371,7 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
     const live = series?.episodes.find(item => item.id === episodeId);
     const asset = live?.assets.find(item => item.id === assetId);
     if (!asset) { if (quiet) throw new Error('资产已不存在'); toast.error('资产已不存在，本次不生成。'); return; }
-    if (!(promptText ?? '').trim() && !asset.lock.trim() && !asset.description.trim()) {
+    if (!asset.lock.trim() && !asset.description.trim()) {
       const message = `「${asset.name}」还没有固定描述，先生成会得到一张对不上后续镜头的图。请先补上。`;
       if (quiet) throw new Error(message);
       toast.error(message);
@@ -355,10 +387,9 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
       const reference = sourceImage ? await blobDataUrl(sourceImage) : undefined;
       const form = source ? splitFormName(source.name).form : '';
       const mount = sourceImage && source ? { name: source.name, ...(form ? { form } : {}) } : undefined;
-      const custom = (promptText ?? '').trim();
-      // 自定义提示词也要带上参考图关系，否则图上去了、话没上去，模型只看到两张无关的图。
-      const prompt = custom ? (mount ? `${custom}\n\n${referenceText(mount)}` : custom) : imagePrompt(series ? withSeriesSetup(live!, series) : live!, asset, state.settings.promptTemplates, mount);
+      const prompt = imagePrompt(withSeriesSetup(live!, series!), asset, state.settings.promptTemplates, mount);
       if (!prompt.trim()) throw new Error('图片提示词不能为空：请在提示词设置里补充内容。');
+      if (prompt.length > PROMPT_LIMITS['image-character']) throw new Error(`图片提示词超过 ${PROMPT_LIMITS['image-character']} 字，请精简设定或规则后再试。`);
       // 记下提交时的模型与固定描述：中途被改掉就把结果丢掉，不能悄悄写进存档。
       const hash = fixedHash(fixedDescription(asset));
       const model = auth.model;
@@ -426,7 +457,7 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
         if (controller.signal.aborted) break;
         updateJob(jobId, { detail: `第 ${index + 1}/${ready.length} 张：${asset.name}` });
         try {
-          await generateAssetImage(asset.id, undefined, { quiet: true, signal: controller.signal, jobId });
+          await generateAssetImage(asset.id, { quiet: true, signal: controller.signal, jobId });
           done++;
         } catch (error) {
           if (controller.signal.aborted) break;
@@ -456,11 +487,7 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
     batch, busy, queryError,
     setBatch, prepare, run, uploadVideo, uploadAudio, retrieve, removeVideo,
     generateAssetImage, generateAssetImages, uploadAssetImage,
-    updatePrompt: (id: string, value: string) => setBatch(previous => previous && previous.kind === 'video' ? { ...previous, prompts: { ...previous.prompts, [id]: value } } : previous),
-    resetPrompt: (id: string) => {
-      const shot = episode.shots.find(item => item.id === id);
-      if (shot) setBatch(previous => previous && previous.kind === 'video' ? { ...previous, prompts: { ...previous.prompts, [id]: defaultPrompt(shot, getStudio().settings.promptTemplates) } } : previous);
-    },
+    checking, batchIssues, editDraft,
     defaultPrompt,
   };
 }

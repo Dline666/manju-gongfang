@@ -21,6 +21,8 @@ export interface Asset {
   imageId?: string; voiceId?: string; voiceAssetId?: string; speed?: number; locked?: boolean;
   /** 挂载的参考图来源：生成时把这个资产当前的设定图作为图生图参考；为空表示纯文本生成。 */
   referenceAssetId?: string;
+  /** 本场景绑定的系列布局。 */
+  sceneLayoutId?: string;
   /** 代称：同一个人在原文里的其它叫法（小青、青儿）。 */
   aliases?: string[];
 }
@@ -44,6 +46,8 @@ export interface Shot {
   assetIds: string[]; references: Reference[]; video?: VideoSource; audio?: AudioSource;
   audioMode: 'original' | 'dubbing' | 'silent'; task?: VideoTask; stale?: boolean; staleReason?: string;
   title?: string; scene?: string;
+  /** 导入时明确指定的当前场景，不等同于所有场景参考。 */
+  sceneAssetId?: string;
   /** 本镜的画面主体资产 id（其余在场的放在 assetIds 里）。视频提示词据此区分主体与背景。 */
   subjects?: string[];
   /** 剧本里为这一镜指定的画面类型（如「远景→摇镜」）；导演步骤必须落实。 */
@@ -101,6 +105,8 @@ export type PromptTemplateMap = Partial<Record<PromptKindId, PromptTemplatePlan>
 export interface PromptTemplateSet {
   style?: StyleSpec;
   templates?: PromptTemplateMap;
+  /** 三类设定图共同使用的块，系列可以独立覆盖。 */
+  imageCommon?: PromptTemplatePlan;
   /** Skill 库：全局唯一，所有作品共用。 */
   skills?: SkillSpec[];
   /**
@@ -211,66 +217,13 @@ export function defaultModels(): Settings['models'] {
     minimax: { video: 'MiniMax-H3' },
   };
 }
-/**
- * 出厂 Skill 库。
- *
- * 每个步骤先留一个空的槽位，正文由用户自己写——系统不预置任何 Skill 文案，
- * 空正文也不会进提示词。名字只是槽位标签，随时可以改。
- */
-export const defaultSkillLibrary: SkillSpec[] = [
-  { id: 'skill.novel-to-screenplay', name: '小说转剧本', template: '', kinds: ['script'] },
-  { id: 'skill.screenplay-to-storyboard', name: '剧本生分镜', template: '', kinds: ['director'] },
-  { id: 'skill.extract-characters', name: '人物提取', template: '', kinds: ['extract-characters'] },
-  { id: 'skill.extract-scenes', name: '场景提取', template: '', kinds: ['extract-scenes'] },
-  { id: 'skill.extract-props', name: '道具提取', template: '', kinds: ['extract-props'] },
-  { id: 'skill.image-character', name: '人物设定图', template: '', kinds: ['image-character'] },
-  { id: 'skill.image-scene', name: '场景设定图', template: '', kinds: ['image-scene'] },
-  { id: 'skill.image-prop', name: '道具设定图', template: '', kinds: ['image-prop'] },
-  { id: 'skill.video-shot', name: '镜头视频', template: '', kinds: ['video'] },
-];
-
-/**
- * 出厂全局模板。
- *
- * 这里的每一句都是用户自己写的（资产提取规则 + 设定图出图约定），系统不替用户编造规则。
- * 出图约定故意不放进资产提取规则里：固定短语会逐字进视频提示词，
- * 「纯白背景」「3D风格」这类只属于设定图的话进了视频提示词会误导视频模型。
- * 用户可以在模板编辑器里随时改或删。
- */
+/** 只保留真实出图入口使用的出厂规则。 */
+export const defaultSkillLibrary: SkillSpec[] = [];
 export const defaultPromptTemplates: PromptTemplateSet = {
-  skills: defaultSkillLibrary,
   templates: {
-    script: { blocks: [
-      { id: 'script.shot-spec', title: '镜数与时长（硬性）', builtin: 'script.shot-spec', note: '2026-11-25 新增：镜数与时长的硬性要求。生成后会按它校验，不合格的会被拦住并自动重试一次。', text: [
-        '镜数与时长是硬性要求，先定镜数再写内容：',
-        '1. 全片只输出 4、5 或 6 镜；镜号从 1 连续到末镜，不跳号也不重号。',
-        '2. 每镜第一行写镜头标记与显式时长，格式：【镜头1：远景】（时长12s）。时长必须是 10–15 秒的整数；没写时长标记视为不合格。',
-        '3. 每镜的内容要写够这个时长：正常对白按 5–6 字/秒，10 秒一镜至少约 50 字台词；或写 6–7 个动作点（每点约 1.5 秒）。不能一句台词加一个动作就标 12 秒。',
-        '4. 台词要在本镜结束前至少 0.3 秒说完，不要把台词压到镜头末尾。',
-        '5. 剧本末尾加一行时长自检，写明各镜时长与合计；合计必须等于各镜时长之和，总时长落在 40–90 秒。',
-        '6. 只输出剧本本身，不解释、不写多余段落。',
-      ].join('\n') },
-      { id: 'script.characters.extract', title: '人物 · 提取规则', builtin: 'script.characters.extract', text: [
-        '1.1 根据我发给你的这篇文章，帮我整理出所有角色形象，需要包含人物性别、穿着、脸部特征、年龄、身高以及人物性格等。',
-        '1.2 根据提供的小说原文，推导出文中出现过的人物。人物可能有多种代称，要囊括文中提到的所有人物，包括「我」。每个人物包含名字、代称（多个代称用逗号分割）、形象描述三个字段。',
-        '1.3 人物形象必须包含具体年龄、性别、发色、发型、脸部特征、上身服装、下身服装、鞋子款式、身高；每个输出结果必须有不一样的着装，需要更好分辨。',
-        '1.4 不要用表格输出。',
-      ].join('\n') },
-      { id: 'script.scenes.extract', title: '场景 · 提取规则', builtin: 'script.scenes.extract', text: [
-        '请根据以下剧本内容提取场景，并为每个场景生成一个场景名和场景描述。',
-        '要求：场景描述只写环境、建筑、器物、光线、氛围等空间要素，不出现任何人物、人物动作或人物对白。',
-        '若多个镜头标注为同一「所属空间」，请归并为一个场景输出；若分属不同空间，则按空间分别输出。',
-      ].join('\n') },
-      { id: 'script.props.extract', title: '道具 · 提取规则', builtin: 'script.props.extract', text: [
-        '请根据以下剧本内容提取关键道具，并为每个道具生成道具名和道具描述。',
-        '要求：道具描述只写道具的形制、材质、尺寸比例、颜色、纹理、磨损或特殊标记、使用痕迹等可视特征，不出现人物、人物动作或人物对白。',
-        '若同一道具在多个镜头中出现，请合并为一个道具条目；若道具仅被提及但无可见形制，可标注「需设计」并给出合理造型建议。',
-      ].join('\n') },
-    ] },
     'image-character': { blocks: [
       { id: 'image.character.three-view', title: '人物三视图条款', builtin: 'image.character.three-view', text: [
         '全部为正面站立全身形象图。',
-        '图片风格为「3D风格」，并在提示词中加入「3D风格」这句话。',
         '图片人物背景为纯白，手中不拿武器等道具。',
       ].join('\n') },
     ] },

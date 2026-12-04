@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { parseSavedStudio } from './schema';
 import { migratePromptConfig } from '../lib/promptBlocks';
 import { migrateSettings } from '../lib/endpoints';
-import { defaultSettings, defaultStyle, uid, type Asset, type Project, type Settings, type ProviderStatus, type Shot } from '../domain/types';
+import { defaultSettings, uid, type Asset, type Project, type Settings, type ProviderStatus, type Shot } from '../domain/types';
 import {
   makeSeries, makeEpisode, nextEpisodeNumber, migrateProjectsToSeries, episodeFromProject,
   findEpisode, isAspect, isResolution,
@@ -16,6 +16,8 @@ const STORAGE_KEY = 'manju-studio-v1';
  * 剧本步骤已经不建人物资产，这些占位在载入时清掉；台词保留说话人名字，等提取或手动创建后再关联。
  */
 export function dropPlaceholderCharacters<T extends Project>(project: T): T {
+  // JSON 导入替换了整套资产；留空描述的角色也是本集刻意保留的引用，不是旧剧本占位。
+  if (project.source === 'import' && 'storyboardJson' in project && project.storyboardJson) return project;
   const placeholder = (asset: Project['assets'][number]) => {
     if (asset.kind !== 'character') return false;
     if (asset.imageId || asset.voiceAssetId) return false;
@@ -75,11 +77,13 @@ try {
     const migrated = parsed.version === 2
       ? parsed.data.series.map(series => ({
           ...series,
+          promptConfig: migratePromptConfig(series.promptConfig),
           episodes: series.episodes.map(hydrateEpisode),
         }))
       // v1 → v2：每个旧作品变成一个只有第 1 集的系列。
       : migrateProjectsToSeries(parsed.data.projects).map(series => ({
           ...series,
+          promptConfig: migratePromptConfig(series.promptConfig),
           episodes: series.episodes.map(hydrateEpisode),
         }));
     const active = parsed.data;
@@ -153,7 +157,7 @@ function replaceSeries(seriesList: Series[], next: Series): Series[] {
   return seriesList.map(series => series.id === next.id ? next : series);
 }
 
-export function createSeries(name: string, style = defaultStyle): Series {
+export function createSeries(name: string, style = ''): Series {
   const series = makeSeries(name, style);
   state = { ...state, series: [series, ...state.series], activeSeriesId: series.id, activeEpisodeId: null };
   emit();
@@ -200,7 +204,7 @@ export function setSeriesResolution(id: string, resolution: Resolution) {
 export function addEpisode(seriesId: string, title = ''): Episode | undefined {
   const series = state.series.find(item => item.id === seriesId);
   if (!series) return undefined;
-  const episode = makeEpisode(nextEpisodeNumber(series), title, series.style || defaultStyle);
+  const episode = makeEpisode(nextEpisodeNumber(series), title, series.style ?? '');
   updateSeries(seriesId, current => ({ ...current, episodes: [...current.episodes, episode] }));
   return episode;
 }
@@ -327,15 +331,23 @@ export function setAssetImage(seriesId: string, episodeId: string, assetId: stri
 
 /** 把一集写成「已导入」：资产与镜头整体替换，旧视频不再保留（新分镜本来就没有视频）。 */
 export function applyImportedStoryboard(seriesId: string, episodeId: string, payload: { shots: Episode['shots']; assets: Episode['assets']; storyboardJson: string; title?: string }) {
+  const series = state.series.find(item => item.id === seriesId);
+  if (!findEpisode(series, episodeId)) return false;
+  const layouts = new Set(series?.sceneLayouts?.map(item => item.id));
   updateEpisode(seriesId, episodeId, episode => ({
     ...episode,
     shots: payload.shots,
-    assets: payload.assets,
+    assets: payload.assets.map(asset => {
+      if (asset.kind !== 'scene') return asset;
+      const layoutId = episode.assets.find(previous => previous.kind === 'scene' && previous.id === asset.id)?.sceneLayoutId;
+      return layoutId && layouts.has(layoutId) ? { ...asset, sceneLayoutId: layoutId } : asset;
+    }),
     storyboardJson: payload.storyboardJson,
     storyboardReady: true,
     source: 'import',
     ...(payload.title ? { title: payload.title, name: payload.title } : {}),
   }));
+  return true;
 }
 
 export function setSettings(settings: Settings) { state = { ...state, settings }; emit(); }

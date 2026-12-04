@@ -35,12 +35,7 @@ export function defaultStyleSpec(_style: string): StyleSpec {
   return {};
 }
 
-export function styleBlockText(style: StyleSpec, mode: 'full' | 'concise' = 'full'): string {
-  const fields = ([['介质', style.medium], ['线条', style.line], ['配色', style.palette], ['面部', style.face], ['光线', style.light]] as const).filter(([, value]) => value?.trim());
-  if (!fields.length) return '';
-  if (mode === 'concise') {
-    const text = fields.map(([key, value]) => `${key}：${value}`).join('；');
-    return `【风格块】${text.length > 180 ? `${text.slice(0, 180)}…` : text}`;
-  }
-  return `【风格块】\n${fields.map(([key, value]) => `${key}：${value}`).join('\n')}`;
+export function styleBlockText(style: StyleSpec): string {
+  const fields = [['介质', style.medium], ['线条', style.line], ['配色', style.palette], ['面部', style.face], ['光线', style.light], ['禁写', style.forbidden?.join('、')]];
+  return fields.flatMap(([key, value]) => value?.trim() ? [`${key}：${value.trim()}`] : []).join('\n');
 }

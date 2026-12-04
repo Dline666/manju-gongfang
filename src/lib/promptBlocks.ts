@@ -5,11 +5,10 @@
 import type {
   Asset, Project, PromptBlockPlan, PromptDataSource, PromptKindId, PromptTemplateMap, PromptTemplatePlan, PromptTemplateSet, Shot, SkillId, SkillSpec, StyleSpec,
 } from '../domain/types';
-import { defaultPromptTemplates, speakerName } from '../domain/types';
+import { defaultPromptTemplates, speakerName, uid } from '../domain/types';
 import { effectiveSkills } from './skills';
-import { attachmentLine, MAX_ATTACHMENTS, shotAttachments } from './shotAttachments';
-import { styleBlockText } from './promptTemplates';
-import { effectiveStyle, visibleBlocks } from './promptScope';
+import { attachmentLine, shotAttachments, type AttachmentPlan } from './shotAttachments';
+import { visibleBlocks } from './promptScope';
 
 export const PROMPT_KINDS: readonly PromptKindId[] = ['script', 'extract-characters', 'extract-scenes', 'extract-props', 'director', 'image-character', 'image-scene', 'image-prop', 'video'];
 
@@ -124,30 +123,26 @@ const DATA_SOURCES: Record<PromptKindId, DataBlockDef[]> = {
   'image-character': [
     { source: 'image.task', title: '任务与风格' },
     { source: 'image.subject', title: '固定短语' },
-    { source: 'image.style', title: '风格块' },
     { source: 'image.skills', title: '附加 Skill' },
   ],
   'image-scene': [
     { source: 'image.task', title: '任务与风格' },
     { source: 'image.subject', title: '固定短语' },
-    { source: 'image.style', title: '风格块' },
     { source: 'image.skills', title: '附加 Skill' },
   ],
   'image-prop': [
     { source: 'image.task', title: '任务与风格' },
     { source: 'image.subject', title: '固定短语' },
-    { source: 'image.style', title: '风格块' },
     { source: 'image.skills', title: '附加 Skill' },
   ],
   video: [
     { source: 'video.heading', title: '镜头开头' },
     { source: 'video.visual', title: '画面与开场' },
-    { source: 'video.continuity', title: '承接上一镜' },
     { source: 'video.action', title: '动作与运镜' },
+    { source: 'video.continuity', title: '承接上一镜' },
     { source: 'video.dialogue', title: '对白节奏' },
     { source: 'video.audio', title: '音频模式' },
     { source: 'video.assets', title: '固定资产块' },
-    { source: 'video.style', title: '风格块' },
     { source: 'video.skills', title: '附加 Skill' },
   ],
 };
@@ -160,11 +155,10 @@ export function dataSourcesFor(kind: PromptKindId): DataBlockDef[] {
  * 附件编号说明：图1/图2 与真正发出去的图片顺序一一对应。
  * 它不再走数据块列表——见 prompts.ts 里的「前置块」，永远排在最前面。
  */
-export function videoAttachmentsText(project: Project, shot: Shot): string {
-  const plan = shotAttachments(project.assets, shot);
+export function videoAttachmentsText(project: Project, shot: Shot, plan = shotAttachments(project.assets, shot)): string {
   const lines = plan.attached.map(attachmentLine);
   if (plan.missing.length) lines.push(`（未附图）：${plan.missing.map(item => item.name).join('、')} —— 这些资产还没有设定图，本次不会发送`);
-  if (plan.dropped.length) lines.push(`（超出上限未发送）：${plan.dropped.join('、')} —— 一次最多 ${MAX_ATTACHMENTS} 张`);
+  if (plan.dropped.length) lines.push(`（本次未发送）：${plan.dropped.join('、')}`);
   return lines.length ? lines.join('\n') : '本镜没有挂载附件图，画面将完全按文字生成。';
 }
 
@@ -296,7 +290,7 @@ const selectedSkills = (project: Project, ids: SkillId[], overrides?: Record<str
 
 export interface ReferenceMount { name: string; form?: string }
 /** 挂载的参考图是什么。form 是「阿青 · 战损」里那个「战损」。 */
-export interface RenderContext { project: Project; asset?: Asset; shot?: Shot; global?: PromptTemplateSet; reference?: ReferenceMount }
+export interface RenderContext { project: Project; asset?: Asset; shot?: Shot; global?: PromptTemplateSet; reference?: ReferenceMount; attachments?: AttachmentPlan }
 
 const AUDIO_MODES = { original: '原声', dubbing: '后期配音', silent: '静音' } as const;
 
@@ -307,7 +301,6 @@ export function renderData(source: PromptDataSource, ctx: RenderContext): string
     case 'script.theme': {
       const lines = [
         project.theme.trim() ? `主题：${project.theme.trim()}` : '',
-        project.style.trim() ? `统一风格：${project.style.trim()}` : '',
         project.logline?.trim() ? `主线：${project.logline.trim()}` : '',
       ];
       return lines.filter(Boolean).join('\n');
@@ -336,18 +329,13 @@ export function renderData(source: PromptDataSource, ctx: RenderContext): string
       const lines = [
         asset ? `资产：${asset.name}` : '',
         (project.theme || project.name).trim() ? `作品主题：${(project.theme || project.name).trim()}` : '',
-        project.style.trim() ? `风格：${project.style.trim()}` : '',
       ];
       return lines.filter(Boolean).join('\n');
     }
     case 'image.subject': return asset ? `主体：${asset.name}\n${fixedDescription(asset)}` : '';
     case 'image.reference': return ctx.reference ? referenceText(ctx.reference) : '';
-    case 'image.style': return styleBlockText(effectiveStyle(project, ctx.global));
     case 'image.skills': return selectedSkills(project, ['image'], ctx.global?.builtinSkills);
-    // 没有一句话风格时不要留下光秃秃的「风格：」——那会让模型以为后面该有内容。
-    case 'video.heading': return shot
-      ? [`第${shot.number}镜，${shot.duration}秒。`, project.style.trim() ? `风格：${project.style.trim()}` : ''].filter(Boolean).join('\n')
-      : '';
+    case 'video.heading': return shot ? `第${shot.number}镜，${shot.duration}秒。` : '';
     case 'video.visual': {
       if (!shot) return '';
       const lines = [shot.visual.trim() ? `画面：${shot.visual.trim()}` : '', shot.start.trim() ? `开场：${shot.start.trim()}` : ''];
@@ -363,12 +351,11 @@ export function renderData(source: PromptDataSource, ctx: RenderContext): string
     case 'video.action': return shot ? `动作：${shot.action}\n运镜：${shot.camera}\n终点：${shot.end}` : '';
     case 'video.dialogue': {
       if (!shot) return '';
-      const lines = shot.dialogues.map(line => `${speakerName(project, line) || '未指定人物'}：${line.text}`);
+      const lines = shot.dialogues.filter(line => line.text.trim()).map(line => `${speakerName(project, line) || '未指定人物'}：${line.text}`);
       return lines.length ? lines.join('\n') : '（无对白）';
     }
-    case 'video.audio': return shot ? `音频模式：${AUDIO_MODES[shot.audioMode] ?? shot.audioMode}` : '';
+    case 'video.audio': return shot && shot.audioMode !== 'dubbing' ? `音频模式：${AUDIO_MODES[shot.audioMode] ?? shot.audioMode}` : '';
     case 'video.assets': return shot ? shotAssetText(project, shot) : '';
-    case 'video.style': return styleBlockText(effectiveStyle(project, ctx.global), 'concise');
     case 'video.skills': return selectedSkills(project, ['video'], ctx.global?.builtinSkills);
     default: return '';
   }
@@ -435,54 +422,41 @@ const IMAGE_BLOCK_ROUTES: Record<string, { kind: PromptKindId; id: string; title
 
 const IMAGE_KINDS: PromptKindId[] = ['image-character', 'image-scene', 'image-prop'];
 
-/**
- * 已经被旧规则拆过的存档：三份里留着同一个块 id 的副本（编辑器里新建的块 id 各不相同，
- * 只有复制才会撞 id）。这种副本是旧模板的遗留，把场景、道具两份里的清掉，只留人物那份。
- */
-function dropSharedImageCopies(templates: Partial<Record<PromptKindId, PromptTemplatePlan>>): Partial<Record<PromptKindId, PromptTemplatePlan>> {
-  const character = templates['image-character']?.blocks;
-  if (!character?.length) return templates;
-  const duplicated = new Set<string>();
-  for (const kind of IMAGE_KINDS) {
-    if (kind === 'image-character') continue;
-    for (const block of templates[kind]?.blocks ?? []) {
-      if (character.some(item => item.id === block.id)) duplicated.add(block.id);
-    }
-  }
-  if (!duplicated.size) return templates;
-  const next: Partial<Record<PromptKindId, PromptTemplatePlan>> = { ...templates };
-  for (const kind of IMAGE_KINDS) {
-    if (kind === 'image-character') continue;
-    const plan = next[kind];
-    if (plan) next[kind] = { blocks: plan.blocks.filter(block => !duplicated.has(block.id)) };
-  }
-  next['image-character'] = { blocks: character.map(block => (duplicated.has(block.id) ? { ...block, shared: true } : block)) };
-  return next;
-}
-
-/** 把一份模板集合里的旧设定图模板拆成三份；没有旧的就原样返回。 */
+/** 同一份旧正文只迁移一次；同 id 但被改过的副本仍是品类差异。 */
 export function migrateTemplateSet(set: PromptTemplateSet | undefined): PromptTemplateSet | undefined {
   if (!set?.templates) return set;
-  // templates 里可能还留着旧的 `image` 键，拆完要删掉。
   const templates: PromptTemplateMap = { ...set.templates };
   const legacy = templates.image;
-  if (legacy) {
-    delete templates.image;
-    const append = (kind: PromptKindId, block: PromptBlockPlan) => {
-      const plan = templates[kind] ?? { blocks: [] };
-      templates[kind] = { blocks: [...plan.blocks, block] };
-    };
-    for (const block of legacy.blocks ?? []) {
-      const routes = IMAGE_BLOCK_ROUTES[block.builtin ?? block.id];
-      if (routes) {
-        for (const route of routes) append(route.kind, { ...block, id: route.id, title: route.title, builtin: route.id });
-        continue;
-      }
-      // 用户自己写的块：过去三类共用，现在只落人物那一份并标出来。
-      append('image-character', { ...block, shared: true });
+  delete templates.image;
+  const common = [...(set.imageCommon?.blocks ?? [])];
+  const same = (a: PromptBlockPlan, b: PromptBlockPlan) => a.id === b.id && a.title === b.title && a.text === b.text
+    && a.enabled === b.enabled && a.source === b.source && a.builtin === b.builtin && a.note === b.note;
+  const appendCommon = (block: PromptBlockPlan) => {
+    if (!common.some(item => same(item, block))) {
+      const { shared, ...rest } = block;
+      common.push(common.some(item => item.id === rest.id) ? { ...rest, id: uid() } : rest);
+    }
+  };
+  for (const block of legacy?.blocks ?? []) {
+    const routes = IMAGE_BLOCK_ROUTES[block.builtin ?? block.id];
+    if (!routes || routes.length > 1) { appendCommon(block); continue; }
+    const [route] = routes;
+    const plan = templates[route.kind] ?? { blocks: [] };
+    const migrated = { ...block, id: route.id, title: route.title, builtin: route.id };
+    if (!plan.blocks.some(item => same(item, migrated))) {
+      templates[route.kind] = { ...plan, blocks: [...plan.blocks, plan.blocks.some(item => item.id === migrated.id) ? { ...migrated, id: uid() } : migrated] };
     }
   }
-  return { ...set, templates: dropSharedImageCopies(templates) };
+  for (const block of templates['image-character']?.blocks ?? []) {
+    if (block.shared || IMAGE_KINDS.every(kind => templates[kind]?.blocks.some(item => same(item, block)))) appendCommon(block);
+  }
+  for (const kind of IMAGE_KINDS) {
+    const plan = templates[kind];
+    if (plan) templates[kind] = { ...plan, blocks: plan.blocks.filter(block => !common.some(item => same(item, block))) };
+  }
+  const skill = set.imageCommon?.skill ?? legacy?.skill;
+  const imageCommon = common.length || set.imageCommon || legacy ? { blocks: common, ...(skill ? { skill } : {}) } : undefined;
+  return { ...set, templates, ...(imageCommon ? { imageCommon } : {}) };
 }
 
 /**
@@ -561,11 +535,11 @@ function migrateV2ToV3(config: Extract<NonNullable<Project['promptConfig']>, { v
     const plan = config.templates?.[kind];
     if (!plan) continue;
     const blocks = visibleBlocks(plan.blocks ?? []);
-    if (blocks.length) templates[kind] = { blocks };
+    if (blocks.length || plan.skill) templates[kind] = { ...plan, blocks };
   }
   // 旧结构里设定图是一份（'image'），要按人物/场景/道具拆开。
   const legacyImage = config.templates?.image;
-  if (legacyImage) (templates as Partial<Record<'image', PromptTemplatePlan>>).image = { blocks: visibleBlocks(legacyImage.blocks ?? []) };
+  if (legacyImage) (templates as Partial<Record<'image', PromptTemplatePlan>>).image = { ...legacyImage, blocks: visibleBlocks(legacyImage.blocks ?? []) };
   const overrides: PromptTemplateSet = { templates };
   if (hasStyleContent(config.style)) overrides.style = config.style;
   return { v: 3, overrides: migrateTemplateSet(overrides) };
