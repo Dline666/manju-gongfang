@@ -25,7 +25,9 @@ try {
     const rules = page.getByRole('navigation', { name: '规则选择' });
     await expect(rules.getByRole('button')).toHaveText(['生成小说', '小说生剧本', '剧本生分镜 JSON', '设定图', '视频', '风格设定']);
     const editor = page.locator('.template-editor');
-    await editor.locator('summary').filter({ hasText: '固定输出契约' }).click();
+    const contractFold = editor.locator('summary').filter({ hasText: '固定输出契约' });
+    await expect(contractFold).toContainText('作为系统指令发送');
+    await contractFold.click();
     const contract = editor.getByRole('textbox', { name: '固定输出契约' });
     await expect(contract).not.toBeEditable();
     const contractText = await contract.inputValue();

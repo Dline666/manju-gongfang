@@ -6,7 +6,7 @@
 
 Git 状态（2026-11-22）：已通过本机认证的 gh CLI 创建公开仓库 [Dline666/manju-gongfang](https://github.com/Dline666/manju-gongfang)，并成功推送 `main`，本地已跟踪 `origin/main`。初始源码交接提交为 `62ace99`；此前仓库创建受阻已解决。GitHub 源码推送不等于 Qoder Sites 发布。
 
-详细现状及下一轮需求以 [漫剧工坊-交付文档.md](漫剧工坊-交付文档.md) 为准；原 starter README 不是本项目最新验收结论。
+项目入口见 [README](../README.md)；本轮详细现状及当时的下一轮需求见 [交付文档](漫剧工坊-交付文档.md)。
 
 ## 1. 本地运行（Windows CMD，两个终端）
 
@@ -99,7 +99,7 @@ node tests/browser-models.mjs
 
 1. **真实收费 API 未验收**：没有使用真实 Key 完成双视频供应商及配音端到端验收；必须经用户明确生成确认，不擅自收费。
 2. **五份文档未按原计划拆分**：当前是剧本文档、资产设定、分镜文档、生成提示词、制作清单；图片与视频提示词尚未各自独立。详见交付文档第 3 节。
-3. **FFmpeg 许可证核查未完成**：保留了现有许可证及来源材料，但与二进制匹配的完整对应源码、构建材料及应用许可兼容性尚未核查完毕。wrapper 的 MIT 不能代替 core 的 GPL 义务。详见 [来源和许可证说明](public/ffmpeg/SOURCE-AND-LICENSE.txt)。
+3. **FFmpeg 许可证核查未完成**：保留了现有许可证及来源材料，但与二进制匹配的完整对应源码、构建材料及应用许可兼容性尚未核查完毕。wrapper 的 MIT 不能代替 core 的 GPL 义务。详见 [来源和许可证说明](../public/ffmpeg/SOURCE-AND-LICENSE.txt)。
 4. **Qoder Sites 未发布**：只有本地描述符及构建产物，没有 `published: true` 验证，也没有已验收的公网入口。
 
 ## 5. 剧本层的后续方向

@@ -1,4 +1,11 @@
-# Qoder Sites React starter
+# 漫剧工坊
+
+## 项目文档
+
+- [开发交接](docs/HANDOVER.md)：本地启动、验证命令和接手注意事项。
+- [交付文档](docs/漫剧工坊-交付文档.md)：功能说明、验收记录和已知限制；其中的验收结论以文档记录日期为准。
+
+## Qoder Sites 脚手架说明
 
 A React, TypeScript, Vite and Tailwind frontend with a bundled Shadcn component catalog. Vite produces static files in `dist/`. Server behavior belongs in the optional Qoder Sites Function, not a Node or framework server.
 

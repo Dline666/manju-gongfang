@@ -315,22 +315,26 @@ test('applyImportedStoryboard 写入镜头资产并标记已就绪', () => {
   assert.equal(stored.title, '雪夜归人');
   assert.equal(stored.name, '雪夜归人', '集标题同步到 name，面包屑与导出文件名都用它');
 });
-test('空间布局和绑定能存档；覆盖导入只保留有效的同 ID 场景绑定', () => {
+test('空间布局和绑定能存档；覆盖导入按场景名称保留有效绑定', () => {
   const series = store.createSeries('布局覆盖导入');
   const episodeId = series.episodes[0].id;
   const scene = { id: 'scene-a', kind: 'scene' as const, name: '审讯室', description: '窗边有桌子', lock: '窗边有桌子' };
   const layout = { id: 'layout-a', name: '审讯室布局', text: '门在窗的对面' };
-  const wrongScene = { ...scene, id: 'not-matching', sceneLayoutId: 'missing-layout' };
+  const wrongScene = { ...scene, id: 'not-matching', name: '楼梯间', sceneLayoutId: 'missing-layout' };
   store.updateSeries(series.id, { dramaMode: '真人悬疑', followGlobalVisual: true, sceneLayouts: [layout] });
   store.updateEpisode(series.id, episodeId, { assets: [{ ...scene, sceneLayoutId: layout.id }, wrongScene] });
   const shot = { ...makeShot(1), assetIds: [scene.id], sceneAssetId: scene.id };
-  store.applyImportedStoryboard(series.id, episodeId, { shots: [shot], assets: [{ ...scene, name: '警局审讯室' }, { ...scene, id: 'new-same-name' }, { ...scene, id: wrongScene.id }], storyboardJson: '{}' });
+  assert.equal(store.applyImportedStoryboard(series.id, episodeId, {
+    shots: [shot],
+    assets: [{ ...scene, name: '警局审讯室' }, { ...scene, id: 'new-same-name' }, { ...wrongScene, sceneLayoutId: undefined }],
+    storyboardJson: '{}',
+  }), true);
   const parsed = savedStudioSchemaV2.parse(saved()).series.find(item => item.id === series.id)!;
   assert.equal(parsed.dramaMode, '真人悬疑');
   assert.equal(parsed.followGlobalVisual, true);
   assert.deepEqual(parsed.sceneLayouts, [layout]);
   assert.equal(parsed.episodes[0].shots[0].sceneAssetId, scene.id);
-  assert.deepEqual(parsed.episodes[0].assets.map(asset => asset.sceneLayoutId), [layout.id, undefined, undefined]);
+  assert.deepEqual(parsed.episodes[0].assets.map(asset => asset.sceneLayoutId), [undefined, layout.id, undefined]);
 });
 
 test('导入的待补角色通过存档解析后仍保留资产、出场引用和台词关联', () => {

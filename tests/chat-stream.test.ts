@@ -3,6 +3,8 @@
 import { after, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHandler } from "../functions/handler.ts";
+import { CHAT_PROMPT_LIMIT } from "../functions/generationRules.ts";
+import { STORYBOARD_CHAT_SKILL, storyboardOutputContract } from "../functions/storyboardContract.ts";
 
 mock.method(globalThis, "fetch", async () => { throw new Error("Real network disabled in provider tests"); });
 after(() => mock.restoreAll());
@@ -146,9 +148,49 @@ test("chat 流式：请求体里带上 stream:true，并沿用端点的鉴权头
   const body = JSON.parse(String(seen?.init.body));
   assert.equal(body.stream, true);
   assert.equal(body.model, "any-model");
+  assert.deepEqual(body.messages, [{ role: "user", content: "写一段小说开头" }]);
   assert.equal(seen?.url, "https://api.example.com/v1/chat/completions");
   assert.equal(new Headers(seen?.init.headers).get("authorization"), `Bearer ${KEY}`);
   assert.match(new Headers(seen?.init.headers).get("accept") ?? "", /event-stream/);
+});
+
+for (const provider of ["gemini", "deepseek", "openai-compatible"]) {
+  test(`剧本生分镜：${provider} 独立发送完整系统契约和长剧本`, async () => {
+    const prompt = `【全局视觉与光影】\n${"风格".repeat(18_000)}\n\n用户：  剧本开头\r\n${"动作".repeat(6_500)}\n剧本末尾  `;
+    const calls: Record<string, unknown>[] = [];
+    const handle = createHandler({ fetch: async (_url, init) => {
+      calls.push(JSON.parse(String(init.body)));
+      return provider === "gemini"
+        ? Response.json({ status: "completed", steps: [{ type: "model_output", content: [{ type: "text", text: "{}" }] }] })
+        : Response.json({ choices: [{ finish_reason: "stop", message: { content: "{}" } }] });
+    } });
+    const response = await handle(chat(provider, {
+      skill: STORYBOARD_CHAT_SKILL, prompt,
+      ...(provider === "openai-compatible" ? { baseUrl: "https://api.example.com/v1", model: "any-model" } : {}),
+    }));
+    assert.equal(response.status, 200);
+    await response.text();
+    assert.equal(calls.length, 1);
+    if (provider === "gemini") {
+      assert.equal(calls[0].system_instruction, storyboardOutputContract);
+      assert.equal(calls[0].input, prompt);
+    } else {
+      assert.deepEqual(calls[0].messages, [
+        { role: "system", content: storyboardOutputContract },
+        { role: "user", content: prompt },
+      ]);
+    }
+  });
+}
+
+test("剧本生分镜：用户正文和固定契约合计超限时不调用上游", async () => {
+  const handle = createHandler({ fetch: async () => { throw new Error("不能调用上游"); } });
+  const response = await handle(chat("deepseek", {
+    skill: STORYBOARD_CHAT_SKILL,
+    prompt: "剧".repeat(CHAT_PROMPT_LIMIT - storyboardOutputContract.length + 1),
+  }));
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "chat_prompt_too_long");
 });
 
 test("chat 流式：累计正文超过 JSON 上限就停，不无限吃内存", async () => {

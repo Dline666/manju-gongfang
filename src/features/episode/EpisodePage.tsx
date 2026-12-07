@@ -9,7 +9,7 @@ import { shotAssetIds } from '../../domain/assetUsage';
 import type { Asset, Settings, Shot } from '../../domain/types';
 import { speakerName, uid } from '../../domain/types';
 import { episodeLabel, type Episode, type Series } from '../../domain/series';
-import { deleteAsset, getStudio, restoreAssetDeletion, updateEpisode, useStudio } from '../../store/studio';
+import { deleteAsset, getStudio, hasMediaReference, restoreAssetDeletion, updateEpisode, useStudio } from '../../store/studio';
 import { finishJob, startJob, updateJob } from '../../store/jobs';
 import { getMedia, isMediaMissing, scheduleRemoveMedia, useMediaUrl, useMediaVersion, useVideo } from '../../store/media';
 import { attachmentRoleLabels, MAX_ATTACHMENTS, shotAttachments } from '../../lib/shotAttachments';
@@ -23,6 +23,7 @@ import { startEpisodeConversion, type ConversionSkill } from '../chat/conversion
 import { validateProject } from '../../domain/validation';
 import { Button, Field, Modal, StatusChip, copyImage, copyText, downloadBlob } from '../../components/Ui';
 import StoryboardImportDialog from './StoryboardImportDialog';
+import SeriesAssetImportDialog from './SeriesAssetImportDialog';
 import StyleSetupDialog from './StyleSetupDialog';
 import { groupAssets, referenceAssetFor, splitFormName } from './assetForms';
 import { taskLabels, useEpisodeGeneration } from './generation';
@@ -47,8 +48,9 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
   const [styleOpen, setStyleOpen] = useState(false);
   const [promptOpen, setPromptOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
-  const [assetKind, setAssetKind] = useState<'character' | 'scene' | 'prop'>('character');
-  const openAssets = (kind: 'character' | 'scene' | 'prop') => { setAssetKind(kind); setAssetsOpen(true); };
+  const [assetImportOpen, setAssetImportOpen] = useState(false);
+  const [assetKind, setAssetKind] = useState<Asset['kind']>('character');
+  const openAssets = (kind: Asset['kind']) => { setAssetKind(kind); setAssetsOpen(true); };
   const [modelsOpen, setModelsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -84,6 +86,12 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
     {episode.screenplay?.trim() && <Button variant="outline" size="sm" onClick={() => convert('screenplay-to-storyboard-json', episode.screenplay!)}>用本集剧本生成分镜</Button>}
   </>;
 
+  const assetDialogs = <>
+    <AssetsDialog open={assetsOpen} episode={episode} initialKind={assetKind} generation={generation} navigate={navigate} series={series}
+      onClose={() => setAssetsOpen(false)} onPatch={patchAsset} onAdd={addAsset} onImport={() => setAssetImportOpen(true)} />
+    {assetImportOpen && <SeriesAssetImportDialog series={series} episode={episode} onClose={() => setAssetImportOpen(false)} />}
+  </>;
+
   if (!shots.length) {
     return <div className="stack episode-page">
       <EpisodeTopBar series={series} episode={episode} navigate={navigate} onImport={() => setImporting(true)} onSettings={() => setSettingsOpen(true)} onDialogue={() => setShowDialogue(true)} />
@@ -91,8 +99,10 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
         <div className="empty-symbol">◇</div>
         <h3>这一集还没有分镜</h3>
         <p className="muted">分镜 JSON 是唯一的入口：到聊天室让模型把剧本转成 JSON，再导入到这里。</p>
-        <div className="row">
+        <div className="row wrap">
           <Button onClick={() => setImporting(true)}><Upload size={15} /> 导入分镜 JSON</Button>
+          <Button variant="outline" onClick={() => setAssetImportOpen(true)}>从系列资产库导入</Button>
+          {episode.assets.length > 0 && <Button variant="ghost" onClick={() => openAssets(episode.assets[0].kind)}>查看本集资产（{episode.assets.length}）</Button>}
           {conversionActions}
           {!episode.screenplay?.trim() && !episode.novel?.trim() && <Button variant="outline" onClick={() => navigate('chat')}>去聊天室创作</Button>}
         </div>
@@ -100,6 +110,7 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
       {importing && <StoryboardImportDialog open target={{ seriesId: series.id, episodeId: episode.id }} onClose={() => setImporting(false)} onImported={() => setImporting(false)} />}
       <SettingsDialog open={settingsOpen} series={series} onClose={() => setSettingsOpen(false)} navigate={navigate} />
       <DialogueDialog open={showDialogue} episode={episode} onClose={() => setShowDialogue(false)} />
+      {assetDialogs}
     </div>;
   }
 
@@ -160,7 +171,7 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
     <DialogueDialog open={showDialogue} episode={episode} onClose={() => setShowDialogue(false)} />
     <StyleSetupDialog open={styleOpen} series={series} onClose={() => setStyleOpen(false)} />
     <PromptSettingsDialog open={promptOpen} onClose={() => setPromptOpen(false)} navigate={navigate} seriesId={series.id} episodeId={episode.id} />
-    <AssetsDialog open={assetsOpen} episode={episode} initialKind={assetKind} generation={generation} navigate={navigate} series={series} onClose={() => setAssetsOpen(false)} onPatch={patchAsset} onAdd={addAsset} />
+    {assetDialogs}
     <ModelsDialog open={modelsOpen} onClose={() => setModelsOpen(false)} navigate={navigate} />
     <SettingsDialog open={settingsOpen} series={series} onClose={() => setSettingsOpen(false)} navigate={navigate} />
     <MoreDialog open={moreOpen} onClose={() => setMoreOpen(false)} navigate={navigate} episode={episode} />
@@ -170,8 +181,8 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
 }
 
 function currentShotIds(episode: Episode, assetId: string) {
-  return episode.shots
-    .filter(shot => shot.assetIds.includes(assetId) || shot.dialogues.some(line => line.speakerId === assetId))
+  return episode.shots.filter(shot => shotAssetIds(shot).has(assetId)
+    || episode.assets.some(asset => asset.voiceAssetId === assetId && shotAssetIds(shot).has(asset.id)))
     .map(shot => shot.id);
 }
 
@@ -512,16 +523,16 @@ function PromptSettingsDialog({ open, onClose, navigate, seriesId, episodeId }: 
   </Modal>;
 }
 
-function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, generation, navigate, series }: {
+function AssetsDialog({ open, episode, onClose, onPatch, onAdd, onImport, initialKind, generation, navigate, series }: {
   open: boolean; episode: Episode; onClose: () => void; onPatch: (id: string, patch: Partial<Asset>) => void;
-  onAdd: (asset: Asset) => void;
-  initialKind: 'character' | 'scene' | 'prop'; generation: ReturnType<typeof useEpisodeGeneration>;
+  onAdd: (asset: Asset) => void; onImport: () => void;
+  initialKind: Asset['kind']; generation: ReturnType<typeof useEpisodeGeneration>;
   navigate: (route: string) => void; series: Series;
 }) {
   const { settings } = useStudio();
   // 工具栏的「角色/场景/道具设置」要能直接落到对应分类，否则三个按钮长得一模一样。
   // Modal 是常驻挂载的，所以每次打开都要跟一次 initialKind，不能只靠 useState 初值。
-  const [kind, setKind] = useState<'character' | 'scene' | 'prop'>(initialKind);
+  const [kind, setKind] = useState<Asset['kind']>(initialKind);
   const [focusedId, setFocusedId] = useState<string | undefined>(undefined);
   // 批量补齐设定图要先确认：一次可能扣好几张的钱，不能点一下就出去。
   const [batchConfirming, setBatchConfirming] = useState(false);
@@ -530,7 +541,7 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
   useEffect(() => { if (open) setKind(initialKind); }, [open, initialKind]);
   // 换分类或关窗时回列表：停在上一类的某张图上会让人以为点错了。
   useEffect(() => { setFocusedId(undefined); setBatchConfirming(false); }, [kind, open]);
-  const assets = episode.assets.filter(asset => asset.kind !== 'voice' && asset.kind === kind);
+  const assets = episode.assets.filter(asset => asset.kind === kind);
   // 图片是否丢失是异步读出来的，这里订阅一次，好让「缺 N」在读完图后重算。
   useMediaVersion();
   // 「缺图」包括「有 id 但本机丢了文件」：浏览器清过存储后就是这种状态。
@@ -606,8 +617,9 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
     if (!record) { toast.error('这个资产已经不在了。'); return; }
     // 图片延后删：撤销回来却发现图没了，比不能撤销更糟。先把清理排上，撤销时取消。
     // 同一张图若还被别的资产挂着，就别动它——形态继承的是基础形态的图，删错会连带毁掉别人的设定图。
-    const scheduled = record.imageId && !JSON.stringify(getStudio()).includes(record.imageId);
-    const cancelCleanup = scheduled && record.imageId ? scheduleRemoveMedia(record.imageId) : () => {};
+    const imageId = record.imageId;
+    const cancelCleanup = imageId && !hasMediaReference(imageId)
+      ? scheduleRemoveMedia(imageId, undefined, () => !hasMediaReference(imageId)) : () => {};
     const baseName = splitFormName(asset.name).base;
     toast.success(`已删除「${asset.name}」，${record.shots.length} 个镜头已标为待更新。`, {
       duration: 8000,
@@ -672,16 +684,23 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
     description="资产按集存放。固定描述会逐字进入提示词，改了要让相关镜头重新生成。">
     <div className="assets-kind-bar">
       <div className="row wrap tight" role="group" aria-label="资产分类">
-        {(['character', 'scene', 'prop'] as const).map(value => <button type="button" key={value} className={`chip${kind === value ? ' is-active' : ''}`}
+        {(['character', 'scene', 'prop', 'voice'] as const).map(value => (value !== 'voice' || episode.assets.some(asset => asset.kind === 'voice')) && <button type="button" key={value} className={`chip${kind === value ? ' is-active' : ''}`}
           aria-pressed={kind === value} onClick={() => setKind(value)}>{value === 'character' ? '角色' : assetKindLabel[value]}</button>)}
       </div>
       <span className="small muted">{assets.length} 个{assetKindLabel[kind]}</span>
       {/* 一次补齐这一类里所有没图的资产；有图的不动，避免重复扣费。 */}
-      <Button variant="secondary" size="sm" className="ml-auto" disabled={!missingImages} onClick={() => setBatchConfirming(true)}>
+      <Button variant="secondary" size="sm" className="ml-auto" onClick={onImport}>从系列资产库导入</Button>
+      {kind !== 'voice' && <Button variant="secondary" size="sm" disabled={!missingImages} onClick={() => setBatchConfirming(true)}>
         <Sparkles size={14} /> 补齐设定图{missingImages ? `（缺 ${missingImages}）` : ''}
-      </Button>
+      </Button>}
     </div>
     {assets.length === 0 ? <p className="muted">这一集还没有{assetKindLabel[kind]}资产。导入分镜时会自动建好。</p>
+      : kind === 'voice' ? <div className="stack reuse-voices">{assets.map(voice => <section key={voice.id} className="panel stack">
+        <h3>{voice.name}</h3>
+        <Field label="音色 ID"><input value={voice.voiceId ?? ''} onChange={event => onPatch(voice.id, { voiceId: event.target.value })} /></Field>
+        <Field label="语速"><input type="number" min="0.5" max="2" step="0.1" value={voice.speed ?? 1}
+          onChange={event => { if (event.target.validity.valid && event.target.value) onPatch(voice.id, { speed: event.target.valueAsNumber }); }} /></Field>
+      </section>)}</div>
       : !focused ? <>
         <p className="small muted episode-asset-drag-hint">把设定图拖到另一张卡片的「参考图」框，即可挂载。</p>
         <div className="episode-asset-grid">{groupAssets(assets).map(group => <Fragment key={group.key}>
@@ -701,6 +720,12 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
           <div className="lightbox">
             <div className="lightbox-media"><AssetImage asset={focused} /></div>
             <div className="stack lightbox-info">
+              {focused.seriesSource && <p className="small muted">导入自第{focused.seriesSource.episodeNumber}集{focused.seriesSource.episodeTitle ? ` · ${focused.seriesSource.episodeTitle}` : ''}</p>}
+              <Field label="资产名称"><input key={focused.id} defaultValue={focused.name} onBlur={event => {
+                const name = event.target.value.trim();
+                if (name && name !== focused.name) onPatch(focused.id, { name });
+                else event.target.value = focused.name;
+              }} /></Field>
               <div><h3>描述</h3><p className="media-detail-text">{focused.description || '尚未填写描述'}</p></div>
               <div className="panel"><h3>固定短语 · 逐字复用</h3><p className="media-detail-text">{fixedDescription(focused) || '尚未设置'}</p></div>
               <Field label="固定描述" hint="逐字复用，不随镜变化。改了要让相关镜头重新生成。">
@@ -711,6 +736,12 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
                   onChange={event => onPatch(focused.id, { sceneLayoutId: event.target.value || undefined })}>
                   <option value="">未关联</option>
                   {series.sceneLayouts?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+              </Field>}
+              {focused.kind === 'character' && episode.assets.some(asset => asset.kind === 'voice') && <Field label="关联音色">
+                <select value={focused.voiceAssetId ?? ''} onChange={event => onPatch(focused.id, { voiceAssetId: event.target.value || undefined })}>
+                  <option value="">未关联</option>
+                  {episode.assets.filter(asset => asset.kind === 'voice').map(voice => <option key={voice.id} value={voice.id}>{voice.name}{voice.voiceId ? ` · ${voice.voiceId} · ${voice.speed ?? 1}×` : ''}</option>)}
                 </select>
               </Field>}
               {!focused.lock.trim() && <span className="tag warning">未锁定 · 生成视频前必须补上</span>}
@@ -735,7 +766,7 @@ function AssetsDialog({ open, episode, onClose, onPatch, onAdd, initialKind, gen
         </div>}
     {/* 从这里直接进「生图」模板的对应品类段，省掉「设置 → 模板 → 找品类」三跳。 */}
     {!focused && <div className="row end">
-      <Button variant="secondary" onClick={() => { onClose(); navigate(`settings/templates?kind=image&sub=${kind}&scope=project&series=${series.id}&episode=${episode.id}`); }}>编辑{assetKindLabel[kind]}模板</Button>
+      {kind !== 'voice' && <Button variant="secondary" onClick={() => { onClose(); navigate(`settings/templates?kind=image&sub=${kind}&scope=project&series=${series.id}&episode=${episode.id}`); }}>编辑{assetKindLabel[kind]}模板</Button>}
       <Button variant="secondary" onClick={onClose}>关闭</Button>
     </div>}
     {focused && <div className="row end"><Button variant="secondary" onClick={onClose}>关闭</Button></div>}

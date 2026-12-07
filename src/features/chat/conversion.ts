@@ -1,4 +1,5 @@
 import { CHAT_PROMPT_LIMIT, GENERATION_BODY_LIMIT, VIDEO_ATTACHMENT_LIMIT, videoDurationRange } from '../../../functions/generationRules';
+import { chatPromptLength } from '../../../functions/storyboardContract';
 import type { SkillId } from '../../domain/types';
 import { ApiError, credentials, encodeApiBody, errorMessage } from '../../lib/api';
 import { modelFor } from '../../lib/endpoints';
@@ -32,12 +33,13 @@ export function prepareChatSend(text: string, skill?: SkillId, target?: EpisodeT
     modelConstraints = `【当前视频模型约束】${model}：每镜 duration 必须是 ${min}–${max} 秒的整数，台词需在时长内说完并留 0.3 秒余量；单镜实际发送的图片附件最多 ${VIDEO_ATTACHMENT_LIMIT} 张，优先保留关键参考。`;
   }
   const prompt = [...constraints, block, modelConstraints, context, `用户：${text}`].filter(Boolean).join('\n\n---\n\n');
-  if (prompt.length > CHAT_PROMPT_LIMIT) {
+  const length = chatPromptLength(prompt, skill);
+  if (length > CHAT_PROMPT_LIMIT) {
     throw new ApiError('chat_prompt_too_long', 0, undefined, undefined,
-      `本次请求（含 Skill 和上下文）共 ${prompt.length} 字符，超过 ${CHAT_PROMPT_LIMIT} 字符上限。原文未截断、请求未发送。请缩短后再试。`);
+      `本次请求（含规则和上下文）共 ${length} 字符，超过 ${CHAT_PROMPT_LIMIT} 字符上限。原文未截断、请求未发送。请缩短后再试。`);
   }
   const auth = credentials(studio.settings.scriptProvider, 'script');
-  const bytes = new TextEncoder().encode(encodeApiBody('chat', { ...auth, prompt })).byteLength;
+  const bytes = new TextEncoder().encode(encodeApiBody('chat', { ...auth, prompt, skill: skill === STORYBOARD_CHAT_SKILL ? skill : undefined })).byteLength;
   if (bytes > GENERATION_BODY_LIMIT) {
     throw new ApiError('request_too_large', 0, undefined, undefined, '本次聊天请求超过 16 MiB，原文未截断、请求未发送。请缩短原文或 Skill 后再试。');
   }

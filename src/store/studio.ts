@@ -9,6 +9,8 @@ import {
   type Series, type Episode, type Aspect, type Resolution,
 } from '../domain/series';
 
+import { planManualAssetImport, planStoryboardAssetImport, seriesAssetCandidates } from '../domain/seriesAssetReuse';
+
 const STORAGE_KEY = 'manju-studio-v1';
 
 /**
@@ -20,7 +22,7 @@ export function dropPlaceholderCharacters<T extends Project>(project: T): T {
   if (project.source === 'import' && 'storyboardJson' in project && project.storyboardJson) return project;
   const placeholder = (asset: Project['assets'][number]) => {
     if (asset.kind !== 'character') return false;
-    if (asset.imageId || asset.voiceAssetId) return false;
+    if (asset.imageId || asset.voiceAssetId || asset.seriesSource) return false;
     const text = `${asset.description} ${asset.lock}`.trim();
     if (!text) return true;
     return /，导入人物，外观待完善$/.test(asset.description.trim()) || /，导入人物，外观待完善$/.test(asset.lock.trim());
@@ -329,24 +331,44 @@ export function setAssetImage(seriesId: string, episodeId: string, assetId: stri
   updateEpisode(seriesId, episodeId, current => ({ ...current, assets: current.assets.map(asset => asset.id === assetId ? { ...asset, imageId } : asset) }), { only: shotIds });
 }
 
-/** 把一集写成「已导入」：资产与镜头整体替换，旧视频不再保留（新分镜本来就没有视频）。 */
-export function applyImportedStoryboard(seriesId: string, episodeId: string, payload: { shots: Episode['shots']; assets: Episode['assets']; storyboardJson: string; title?: string }) {
+export function hasMediaReference(mediaId: string) {
+  return state.series.some(series => series.episodes.some(episode =>
+    episode.assets.some(asset => asset.imageId === mediaId) || episode.shots.some(shot => shot.audio?.mediaId === mediaId)));
+}
+
+export function importSeriesAssets(series: Series, episodeId: string, keys: string[]) {
+  if (state.series.find(item => item.id === series.id) !== series) return;
+  const episode = findEpisode(series, episodeId);
+  if (!episode) return;
+  const selected = new Set(keys);
+  const candidates = seriesAssetCandidates(series, episodeId).filter(item => selected.has(item.key));
+  if (candidates.length !== selected.size) return;
+  const plan = planManualAssetImport(series, episode, candidates);
+  if (plan.added || plan.replaced.length) {
+    updateEpisode(series.id, episodeId, { assets: plan.assets }, plan.shotIds.length
+      ? { only: plan.shotIds, reason: '已更换本镜的资产版本' } : false);
+  }
+  return plan;
+}
+
+/** 新分镜替换旧镜头，匹配到的资产版本与新分镜一起写入。 */
+export function applyImportedStoryboard(seriesId: string, episodeId: string, payload: {
+  shots: Episode['shots']; assets: Episode['assets']; storyboardJson: string; title?: string; filledAssets?: string[];
+}, choices: ReadonlyMap<string, string> = new Map(), expectedSeries?: Series) {
   const series = state.series.find(item => item.id === seriesId);
-  if (!findEpisode(series, episodeId)) return false;
-  const layouts = new Set(series?.sceneLayouts?.map(item => item.id));
-  updateEpisode(seriesId, episodeId, episode => ({
-    ...episode,
-    shots: payload.shots,
-    assets: payload.assets.map(asset => {
-      if (asset.kind !== 'scene') return asset;
-      const layoutId = episode.assets.find(previous => previous.kind === 'scene' && previous.id === asset.id)?.sceneLayoutId;
-      return layoutId && layouts.has(layoutId) ? { ...asset, sceneLayoutId: layoutId } : asset;
-    }),
+  if (!series || (expectedSeries && series !== expectedSeries)) return false;
+  const episode = findEpisode(series, episodeId);
+  if (!episode) return false;
+  const plan = planStoryboardAssetImport(series, episode, { ...payload, filledAssets: payload.filledAssets ?? [] }, choices);
+  if (plan.matches.some(match => match.status === 'choose')) return false;
+  updateEpisode(seriesId, episodeId, {
+    shots: plan.shots,
+    assets: plan.assets,
     storyboardJson: payload.storyboardJson,
     storyboardReady: true,
     source: 'import',
     ...(payload.title ? { title: payload.title, name: payload.title } : {}),
-  }));
+  }, { only: [] });
   return true;
 }
 
