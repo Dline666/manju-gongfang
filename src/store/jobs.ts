@@ -18,13 +18,10 @@ export interface Job {
 
 export interface JobState {
   jobs: Job[];
-  averages: Partial<Record<JobKind, number>>;
 }
 
-const HISTORY_LIMIT = 5;
 const listeners = new Set<() => void>();
-const history = new Map<JobKind, number[]>();
-let state: JobState = { jobs: [], averages: {} };
+let state: JobState = { jobs: [] };
 let sequence = 0;
 
 function emit() { listeners.forEach(listener => listener()); }
@@ -51,7 +48,6 @@ export function finishJob(id: string, status: Exclude<JobStatus, 'queued' | 'run
   const job = state.jobs.find(item => item.id === id);
   if (!job) return;
   const finishedAt = Date.now();
-  recordDuration(job.kind, Math.max(0, finishedAt - job.startedAt));
   state = { ...state, jobs: state.jobs.map(item => item.id === id ? { ...item, status, errorCode, finishedAt, cancel: undefined } : item) };
   emit();
 }
@@ -66,23 +62,5 @@ export function removeJob(id: string) {
 
 export function clearFinishedJobs() {
   state = { ...state, jobs: state.jobs.filter(job => job.status === 'running' || job.status === 'queued') };
-  emit();
-}
-
-/** 同类任务最近 5 次的平均耗时（毫秒）；样本不足时返回 undefined。 */
-export function averageDuration(kind: JobKind): number | undefined { return state.averages[kind]; }
-export function durationSamples(kind: JobKind): number { return history.get(kind)?.length ?? 0; }
-
-function recordDuration(kind: JobKind, milliseconds: number) {
-  const samples = [...(history.get(kind) ?? []), milliseconds].slice(-HISTORY_LIMIT);
-  history.set(kind, samples);
-  const average = Math.round(samples.reduce((sum, value) => sum + value, 0) / samples.length);
-  state = { ...state, averages: { ...state.averages, [kind]: average } };
-}
-
-/** 仅供测试使用：清空任务表与耗时样本。 */
-export function resetJobs() {
-  history.clear();
-  state = { jobs: [], averages: {} };
   emit();
 }

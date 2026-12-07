@@ -49,9 +49,8 @@ function KeyField({ endpoint, state, visible, onToggle }: { endpoint: Endpoint; 
  * 端点行：一行看清「谁、干什么、Key 状态、用哪个模型」，
  * 点「设置」才展开填 Key 与模型 ID，避免设置页被拉成一长条。
  */
-function EndpointRow({ endpoint, capability, modelText, state, visible, onToggle, onDelete, onChange, open, onToggleOpen, children }: {
-  endpoint: Endpoint; capability?: Capability; modelText?: string; state: StudioState; visible?: string;
-  onToggle: (id: string) => void; onDelete: (endpoint: Endpoint) => void; onChange?: (endpoint: Endpoint) => void;
+function EndpointRow({ endpoint, capability, modelText, state, onDelete, open, onToggleOpen, children }: {
+  endpoint: Endpoint; capability?: Capability; modelText?: string; state: StudioState; onDelete: (endpoint: Endpoint) => void;
   open: boolean; onToggleOpen: (id: string) => void; children?: ReactNode;
 }) {
   const status = providerStatus(state, endpoint.id);
@@ -87,7 +86,7 @@ function BuiltinRow({ endpoint, capability, state, visible, onToggle, onDelete, 
   onToggle: (id: string) => void; onDelete: (endpoint: Endpoint) => void; open: boolean; onToggleOpen: (id: string) => void;
 }) {
   const model = modelFor(state.settings, endpoint.id, capability);
-  return <EndpointRow endpoint={endpoint} capability={capability} state={state} visible={visible} onToggle={onToggle} onDelete={onDelete} open={open} onToggleOpen={onToggleOpen}>
+  return <EndpointRow endpoint={endpoint} capability={capability} state={state} onDelete={onDelete} open={open} onToggleOpen={onToggleOpen}>
     <div className="grid-2">
       <KeyField endpoint={endpoint} state={state} visible={visible} onToggle={onToggle} />
       <Field label="模型 ID" hint="需要你的账号已经开通此模型；可填写官方提供的模型 ID。"><input value={model} onChange={e => setSettings({ ...state.settings, models: { ...state.settings.models, [endpoint.id]: { ...state.settings.models[endpoint.id], [capability]: e.target.value } } })} spellCheck={false} /></Field>
@@ -107,7 +106,7 @@ function CustomRow({ endpoint, state, visible, onToggle, onDelete, onChange, ope
     if (!next.length) return;
     patch({ capabilities: next });
   };
-  return <EndpointRow endpoint={endpoint} modelText={summary || '未填模型'} state={state} visible={visible} onToggle={onToggle} onDelete={onDelete} open={open} onToggleOpen={onToggleOpen}>
+  return <EndpointRow endpoint={endpoint} modelText={summary || '未填模型'} state={state} onDelete={onDelete} open={open} onToggleOpen={onToggleOpen}>
     <div className="grid-2">
       <Field label="端点名称" hint="只在本机显示，方便区分多个自定义端点。"><input value={endpoint.name} onChange={e => patch({ name: e.target.value })} spellCheck={false} /></Field>
       <Field label="Base URL" hint="公网 https 地址，填到 API 根即可（例：https://api.example.com/v1）。不能带 IP、内网域名、端口或查询参数。"><input value={endpoint.baseUrl || ''} onChange={e => patch({ baseUrl: e.target.value })} placeholder="https://api.example.com/v1" spellCheck={false} /></Field>

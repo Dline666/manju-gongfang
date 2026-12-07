@@ -2,7 +2,7 @@
 // 规则只有一条：作品覆盖层里「键存在」就归作品管（块可以是空的），
 // 没有的键跟随全局模板，两边都没有就是空（只剩系统自动附带的作品数据）。
 import type { Series } from '../domain/series';
-import type { PromptBlockPlan, PromptConfigV3, PromptKindId, PromptTemplateSet, Project, StyleSpec } from '../domain/types';
+import type { PromptBlockPlan, PromptKindId, PromptTemplateSet, Project, StyleSpec } from '../domain/types';
 
 /** 只要求「能提供提示词覆盖层」：旧的作品与新的系列都满足。 */
 export type PromptOwner = { promptConfig?: Project['promptConfig'] };

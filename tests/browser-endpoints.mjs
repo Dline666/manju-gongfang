@@ -77,7 +77,7 @@ try {
     // 用它生图：请求体必须原样带上协议、Base URL 与模型 ID
     await page.goto(`http://127.0.0.1:5173/#/library/${seeded.seriesId}/${seeded.episodeId}`);
     await page.getByRole('button', { name: '角色设置', exact: true }).click();
-    await page.getByRole('button', { name: /生成设定图/ }).first().click();
+    await page.getByRole('dialog').getByRole('button', { name: '生成阿青设定图', exact: true }).click();
     const image = await (async () => {
       for (let i = 0; i < 60; i++) { const hit = calls.find(call => call.action === 'image'); if (hit) return hit; await page.waitForTimeout(250); }
     })();

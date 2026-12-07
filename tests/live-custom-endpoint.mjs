@@ -1,4 +1,5 @@
-// 真实链路实测：两个自定义端点各打各的上游。
+// 历史验收脚本：依赖已退役的页面与 v1 存档，不能验证当前流程。
+// 实际运行会请求真实供应商并可能计费。
 //   文本端点 → gemini-4-argon（chat/completions）
 //   图像端点 → gpt-image-2（images/generations）
 // 全程：页面 → Vite → 本地 Function（8000）→ 中转站 → 真图入库 / 真剧本。

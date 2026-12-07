@@ -2,7 +2,8 @@ import { useSyncExternalStore } from 'react';
 import { parseSavedStudio } from './schema';
 import { migratePromptConfig } from '../lib/promptBlocks';
 import { migrateSettings } from '../lib/endpoints';
-import { defaultSettings, uid, type Asset, type Project, type Settings, type ProviderStatus, type Shot } from '../domain/types';
+import { defaultSettings, type Asset, type Project, type Settings, type ProviderStatus, type Shot, type StudioState } from '../domain/types';
+import { shotAssetIds } from '../domain/assetUsage';
 import {
   makeSeries, makeEpisode, nextEpisodeNumber, migrateProjectsToSeries, episodeFromProject,
   findEpisode, isAspect, isResolution,
@@ -52,19 +53,6 @@ function hydrateEpisode(episode: Episode): Episode {
       : shot),
   };
   return dropPlaceholderCharacters(next);
-}
-
-export interface StudioState {
-  version: 2;
-  series: Series[];
-  /** 当前打开的系列；null 表示停在作品集。 */
-  activeSeriesId: string | null;
-  /** 当前打开的集；null 表示停在系列页。 */
-  activeEpisodeId: string | null;
-  settings: Settings;
-  keys: Record<string, string>;
-  providerStatus: Record<string, ProviderStatus>;
-  storageError: string | null;
 }
 
 let state: StudioState = {
@@ -140,18 +128,6 @@ export function useStudio() {
   return useSyncExternalStore(fn => { listeners.add(fn); return () => listeners.delete(fn); }, getStudio);
 }
 
-/** 当前系列；作品集里为 undefined。 */
-export function useActiveSeries(): Series | undefined {
-  const current = useStudio();
-  return current.series.find(series => series.id === current.activeSeriesId);
-}
-/** 当前集；停在系列页时为 undefined。 */
-export function useActiveEpisode(): Episode | undefined {
-  const current = useStudio();
-  const series = current.series.find(item => item.id === current.activeSeriesId);
-  return findEpisode(series, current.activeEpisodeId);
-}
-
 function touch(series: Series, patch: Partial<Series> = {}): Series {
   return { ...series, ...patch, updatedAt: new Date().toISOString() };
 }
@@ -166,7 +142,7 @@ export function createSeries(name: string, style = ''): Series {
   return series;
 }
 export function selectSeries(id: string | null) {
-  state = { ...state, activeSeriesId: id, activeEpisodeId: id ? null : null };
+  state = { ...state, activeSeriesId: id, activeEpisodeId: null };
   emit();
 }
 export function selectEpisode(episodeId: string | null) {
@@ -215,10 +191,6 @@ export function deleteEpisode(seriesId: string, episodeId: string) {
   if (state.activeEpisodeId === episodeId) state = { ...state, activeEpisodeId: null };
   emit();
 }
-export function renameEpisode(seriesId: string, episodeId: string, title: string) {
-  updateEpisode(seriesId, episodeId, episode => ({ ...episode, title: title.trim(), name: title.trim() || `第${episode.number}集` }));
-}
-
 /**
  * 更新一集。`invalidate` 与旧 updateProject 同义：整体升 revision 或只标记指定镜头待更新。
  */
@@ -273,7 +245,7 @@ export function deleteAsset(seriesId: string, episodeId: string, assetId: string
   if (!episode || index < 0) return undefined;
   const asset = episode.assets[index];
   const touched = episode.shots.filter(shot =>
-    shot.assetIds.includes(assetId) || shot.references.some(ref => ref.assetId === assetId) || shot.dialogues.some(line => line.speakerId === assetId));
+    shotAssetIds(shot).has(assetId));
   const record: AssetDeletionRecord = {
     seriesId, episodeId, asset, index,
     ...(asset.imageId ? { imageId: asset.imageId } : {}),
@@ -326,7 +298,7 @@ export function setAssetImage(seriesId: string, episodeId: string, assetId: stri
   const episode = findEpisode(series, episodeId);
   if (!series || !episode) return;
   const shotIds = episode.shots
-    .filter(shot => shot.assetIds.includes(assetId) || shot.references.some(ref => ref.assetId === assetId) || shot.dialogues.some(line => line.speakerId === assetId))
+    .filter(shot => shotAssetIds(shot).has(assetId))
     .map(shot => shot.id);
   updateEpisode(seriesId, episodeId, current => ({ ...current, assets: current.assets.map(asset => asset.id === assetId ? { ...asset, imageId } : asset) }), { only: shotIds });
 }
@@ -383,12 +355,6 @@ export function clearKeys() { state = { ...state, keys: {}, providerStatus: {} }
 export function setProviderStatus(endpointId: string, usedKey: string, result: ProviderStatus) {
   if (!state.keys[endpointId] || state.keys[endpointId] !== usedKey) return;
   state = { ...state, providerStatus: { ...state.providerStatus, [endpointId]: result } }; emit(false);
-}
-
-/** 一集的完成度：镜头数、已生成视频、资产锁定情况。 */
-export function episodeProgress(episode: Episode) {
-  const videos = episode.shots.filter(shot => shot.video && !shot.stale).length;
-  return episode.shots.length ? Math.round(20 + (episode.assets.length ? 20 : 0) + (episode.storyboardReady ? 20 : 0) + 40 * videos / episode.shots.length) : 0;
 }
 
 /** 测试与迁移用：把一个旧 Project 直接塞成一个系列（不经过 store 的其他副作用）。 */

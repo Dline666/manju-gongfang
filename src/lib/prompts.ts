@@ -74,7 +74,6 @@ export function scriptSpec(project: PromptProject, global?: PromptTemplateSet): 
 export function scriptPrompt(project: PromptProject, global?: PromptTemplateSet): string {
   return renderPrompt(scriptSpec(project, global));
 }
-export const screenplayPrompt = scriptPrompt;
 
 export function extractCharactersSpec(project: PromptProject, global?: PromptTemplateSet): PromptSpec {
   return buildSpec(project, 'extract-characters', {}, global);

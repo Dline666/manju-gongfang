@@ -1,7 +1,7 @@
 // 提示词块：内置块目录、固定注入的数据源、块计划读取与存档迁移。
 // 设计约束：系统不提供任何默认提示词文案——模板里只有用户自己写的块；
 // 作品数据不属于模板块，渲染时由系统固定附带。
-// 模型的固定契约由后端持有，编辑器通过 contracts 接口原样展示。
+// 当前分镜 JSON 契约由前后端共用，编辑器将它显示为只读规则。
 import type {
   Asset, Project, PromptBlockPlan, PromptDataSource, PromptKindId, PromptTemplateMap, PromptTemplatePlan, PromptTemplateSet, Shot, SkillId, SkillSpec, StyleSpec,
 } from '../domain/types';
