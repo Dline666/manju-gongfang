@@ -1,5 +1,4 @@
 export type ProviderProtocol = 'gemini' | 'deepseek' | 'openai' | 'seedream' | 'siliconflow' | 'seedance' | 'minimax' | 'openai-compatible';
-export type Stage = 'library' | 'script' | 'assets' | 'director' | 'storyboard' | 'generation' | 'export' | 'settings';
 export type AssetKind = 'character' | 'scene' | 'prop' | 'voice';
 export type SkillId = 'script' | 'storyboard' | 'image' | 'video' | 'novel' | 'novel-to-screenplay' | 'screenplay-to-storyboard-json';
 /** 端点能承担的环节。 */
@@ -27,10 +26,6 @@ export interface Asset {
   aliases?: string[];
   /** 记录导入时选定的系列资产版本；使用资产时不回查来源集。 */
   seriesSource?: { episodeId: string; episodeNumber: number; episodeTitle: string; assetId: string; version: string };
-}
-/** 剧本步骤顺带产出的资产：模型给的形状，落地时转成 Asset。 */
-export interface ScriptAsset {
-  id: string; name: string; aliases: string[]; description: string; lock: string;
 }
 /** 一句台词。speaker 是剧本里写下的说话人名字；speakerId 是它关联到的人物资产（提取或手动建人物后才有）。 */
 export interface Dialogue { id: string; speakerId: string; speaker?: string; text: string }
@@ -174,7 +169,7 @@ export interface Settings {
 }
 export interface ProviderStatus { status: 'available' | 'failed'; action: string; model?: string; error?: string; hint?: string }
 /**
- * 会持久化的那一部分状态。
+ * 工作台运行时状态。
  *
  * 现在是「系列 → 集」两层（v2）。keys 与 providerStatus 只在内存里，不属于存档形状，
  * 但设置页会读它们，所以仍在这里声明。
@@ -184,14 +179,8 @@ export interface StudioState {
   version: 2; series: import('./series').Series[]; activeSeriesId: string | null; activeEpisodeId: string | null; settings: Settings;
   keys: Record<string, string>; providerStatus: Record<string, ProviderStatus>; storageError: string | null;
 }
-export interface PageProps { project: Project; navigate: (stage: Stage) => void }
 export const uid = () => crypto.randomUUID();
-/** 原文模式一次可发送的原文上限；超过会让提示词预算与模型注意力都失控。 */
-export const MAX_SOURCE_CHARS = 12000;
 export const defaultStyle = '东方玄幻水墨风，冷灰 + 金色灵光';
-/** 内置视觉风格：系统给的起手式，用户可在剧本页自建更多。 */
-export const builtinStyles: string[] = [defaultStyle, '清新日系动画，柔和色彩与自然光', '电影写实风，克制配色与戏剧光影'];
-
 /**
  * 内置端点目录：平台清单的唯一来源（协议、默认模型、默认并发、展示名、能力都写在这里）。
  * id 沿用旧的 provider 名，所以旧存档里的 models 与各步骤选择可以原样当端点 id 用。

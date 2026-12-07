@@ -94,7 +94,7 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
 
   if (!shots.length) {
     return <div className="stack episode-page">
-      <EpisodeTopBar series={series} episode={episode} navigate={navigate} onImport={() => setImporting(true)} onSettings={() => setSettingsOpen(true)} onDialogue={() => setShowDialogue(true)} />
+      <EpisodeTopBar series={series} episode={episode} navigate={navigate} onSettings={() => setSettingsOpen(true)} onDialogue={() => setShowDialogue(true)} />
       <div className="empty episode-empty">
         <div className="empty-symbol">◇</div>
         <h3>这一集还没有分镜</h3>
@@ -116,8 +116,8 @@ export default function EpisodePage({ series, episode, navigate }: { series: Ser
 
   return <div className="stack episode-page">
     <EpisodeTopBar series={series} episode={episode} navigate={navigate}
-      onImport={() => setImporting(true)} onSettings={() => setSettingsOpen(true)}
-      onDialogue={() => setShowDialogue(true)} onPreview={() => setPreviewOpen(true)}
+      onSettings={() => setSettingsOpen(true)}
+      onDialogue={() => setShowDialogue(true)}
       grid={grid} onGrid={setGrid} blocking={blocking} onBlocking={setBlocking} />
 
     <div className="toolbar episode-toolbar">
@@ -193,9 +193,9 @@ function currentShotNumbers(episode: Episode, assetId: string) {
     .map(shot => `第${shot.number}镜`);
 }
 
-function EpisodeTopBar({ series, episode, navigate, onImport, onSettings, onDialogue, grid, onGrid, blocking, onBlocking }: {
+function EpisodeTopBar({ series, episode, navigate, onSettings, onDialogue, grid, onGrid, blocking, onBlocking }: {
   series: Series; episode: Episode; navigate: (route: string) => void;
-  onImport: () => void; onSettings: () => void; onDialogue: () => void; onPreview?: () => void;
+  onSettings: () => void; onDialogue: () => void;
   grid?: boolean; onGrid?: (value: boolean) => void; blocking?: boolean; onBlocking?: (value: boolean) => void;
 }) {
   return <section className="episode-topbar panel">
@@ -296,7 +296,6 @@ function ShotRow({ series, episode, shot, selected, onSelect, onPatch, generatio
   const running = ['submitting', 'queued', 'running'].includes(shot.task?.status ?? '');
   // 存档里记着有视频、本机却取不回来：必须说清楚要人重选，不能装作还在。
   const missingLocalVideo = !!shot.video && !shot.video.url && !video?.url;
-  const assets = shot.assetIds.flatMap(id => { const asset = assetOf(episode, id); return asset ? [asset] : []; });
   // 附件顺序只有一份来源：提示词、请求、这里的「图N」都读它。
   const plan = shotAttachments(episode.assets, shot);
   const promptText = generation.defaultPrompt(shot, settings.promptTemplates);

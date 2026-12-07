@@ -93,17 +93,19 @@ test('episode 的 scoped invalidation 只标记列出的镜头；setAssetImage �
       { ...makeShot(1), id: 'shot-a', assetIds: [a1], video },
       { ...makeShot(2), id: 'shot-b', assetIds: [a1], video },
       { ...makeShot(3), id: 'shot-c', assetIds: [a2], video },
+      { ...makeShot(4), id: 'shot-d', references: [{ assetId: a1, role: 'reference_image' }], video },
+      { ...makeShot(5), id: 'shot-e', dialogues: [{ id: 'line-e', speakerId: a1, text: '我来。' }], video },
     ],
   });
   store.updateEpisode(series.id, episode.id, {}, { only: ['shot-b'] });
   let shots = store.getStudio().series.find(item => item.id === series.id)!.episodes[0].shots;
-  assert.deepEqual(shots.map(shot => !!shot.stale), [false, true, false]);
+  assert.deepEqual(shots.map(shot => !!shot.stale), [false, true, false, false, false]);
 
   store.setAssetImage(series.id, episode.id, a1, 'image-1');
   const stored = store.getStudio().series.find(item => item.id === series.id)!.episodes[0];
   assert.equal(stored.assets.find(asset => asset.id === a1)!.imageId, 'image-1');
   shots = stored.shots;
-  assert.deepEqual(shots.map(shot => !!shot.stale), [true, true, false], 'only shots using the asset are stale');
+  assert.deepEqual(shots.map(shot => !!shot.stale), [true, true, false, true, true], 'only shots using the asset directly, as a reference, or as a speaker are stale');
 });
 
 test('scoped invalidation writes staleReason only on affected shots', () => {

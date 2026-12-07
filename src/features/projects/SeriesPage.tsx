@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowLeft, ArrowRight, Clapperboard, Plus, Shapes, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ASPECTS, EPISODE_STATUS_LABEL, RESOLUTIONS, episodeDuration, episodeLabel, episodeStatus, sortedEpisodes, type Aspect, type Resolution, type Series } from '../../domain/series';
-import { addEpisode, deleteEpisode, setSeriesAspect, setSeriesResolution, updateSeries, useStudio } from '../../store/studio';
+import { addEpisode, deleteEpisode, setSeriesAspect, setSeriesResolution, updateSeries } from '../../store/studio';
 import { releaseVideos } from '../../store/media';
 import { Button, Empty, Field, Modal, StatusChip } from '../../components/Ui';
 import StyleSetupDialog from '../episode/StyleSetupDialog';

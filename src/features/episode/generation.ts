@@ -20,11 +20,6 @@ import { finishJob, startJob, updateJob } from '../../store/jobs';
 import { runPool } from '../../lib/pool';
 import { toast } from 'sonner';
 
-/** 一集被当作 Project 用：导出、校验、提示词拼装的函数都吃 Project。 */
-export function asProject(episode: Episode): Project {
-  return episode;
-}
-
 export function patchShot(seriesId: string, episodeId: string, shotId: string, patch: Partial<Shot>) {
   updateEpisode(seriesId, episodeId, episode => ({
     ...episode,
@@ -446,8 +441,7 @@ export function useEpisodeGeneration(series: Series, episode: Episode) {
     const ready = targets.filter(asset => asset.lock.trim() || asset.description.trim());
     const skipped = targets.filter(asset => !asset.lock.trim() && !asset.description.trim());
     if (!ready.length) { toast.error('这些资产都还没有固定描述，先生成会得到对不上后续镜头的图。请先补齐描述。'); return; }
-    let auth: ReturnType<typeof credentials>;
-    try { auth = credentials(getStudio().settings.imageProvider, 'image'); }
+    try { credentials(getStudio().settings.imageProvider, 'image'); }
     catch (error) { toast.error(errorMessage(error)); return; }
     // 描述被改动时 generateAssetImage 会自己丢结果并抛错，这里不再重复校验。
     const controller = new AbortController();
