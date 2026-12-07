@@ -1,6 +1,8 @@
 // Stateless BYOK: credentials live only in this request, never in env, logs or storage.
 // No SDKs/dependencies: index.ts remains the Deno.serve entry point.
 import { CHAT_PROMPT_LIMIT, GENERATION_BODY_LIMIT, VIDEO_ATTACHMENT_LIMIT, VIDEO_IMAGE_MIME, VIDEO_PROMPT_LIMIT, validVideoDuration, validVideoImageRole, validVideoImageRoles, type VideoImageRole } from "./generationRules.ts";
+import { chatPromptLength, STORYBOARD_CHAT_SKILL, storyboardOutputContract } from "./storyboardContract.ts";
+
 type ObjectValue = Record<string, unknown>;
 type VideoProvider = "seedance" | "minimax";
 type VideoResult = {
@@ -40,7 +42,7 @@ const MEDIA_HOSTS: Record<VideoProvider, readonly string[]> = {
 };
 const ACTION_FIELDS: Record<string, readonly string[]> = {
   contracts: ["for"],
-  chat: ["provider", "key", "model", "prompt", "baseUrl"],
+  chat: ["provider", "key", "model", "prompt", "baseUrl", "skill"],
   screenplay: ["provider", "key", "model", "prompt", "baseUrl", "jsonMode"],
   director: ["provider", "key", "model", "prompt", "baseUrl", "jsonMode"],
   "extract-characters": ["provider", "key", "model", "prompt", "baseUrl", "jsonMode"],
@@ -1054,19 +1056,20 @@ export function createHandler(dependencies: Dependencies = {}) {
 
       const textAction = textActions[action];
       if (action === "chat") {
-        // 聊天室：与文本 action 共用上游通道，但**不强制 JSON**。
-        // 三个聊天 Skill 里有两个输出自然语言（小说、剧本），只有分镜 JSON 那份才是 JSON。
-        // 这里不注入固定 system instruction——Skill 全文由前端拼进 prompt，用户说了算。
         requireValue(provider === "gemini" || provider === "deepseek" || provider === "openai-compatible", "invalid_provider");
-        requireValue(typeof input.prompt !== "string" || input.prompt.length <= CHAT_PROMPT_LIMIT, "chat_prompt_too_long");
+        const skill = input.skill;
+        requireValue(skill === undefined || skill === STORYBOARD_CHAT_SKILL);
+        requireValue(typeof input.prompt !== "string" || chatPromptLength(input.prompt, skill) <= CHAT_PROMPT_LIMIT, "chat_prompt_too_long");
         const prompt = text(input.prompt, CHAT_PROMPT_LIMIT, "invalid_prompt");
+        // 由后端注入固定契约，和剧本、风格、可编辑规则分开发送。
+        const instruction = skill === STORYBOARD_CHAT_SKILL ? storyboardOutputContract : undefined;
         if (provider === "gemini") {
           // Gemini 走的是 interactions 接口（steps/model_output），不是 OpenAI 的 choices/delta。
           // 没有可依据的流式格式就不猜：保持一次性返回，前端按「整段到达」处理。
           // 它的字段少、单次很快，先不加流式；宁可慢一点，也不要编一个可能解析错的协议。
           const data = await upstream(request, ENDPOINTS.gemini, key, { paid: true, gemini: true, body: {
             model: model(input.model, "gemini-4-hydrogen", /^gemini-[A-Za-z0-9._-]+$/),
-            input: prompt, store: false, stream: false,
+            input: prompt, ...(instruction ? { system_instruction: instruction } : {}), store: false, stream: false,
             response_format: { type: "text", mime_type: "text/plain" },
           } });
           requireValue(data.status === "completed", "chat_output_incomplete", 502);
@@ -1077,7 +1080,10 @@ export function createHandler(dependencies: Dependencies = {}) {
           model: provider === "deepseek"
             ? model(input.model, "deepseek-flash", /^deepseek-[A-Za-z0-9._-]+$/)
             : customModel(input.model),
-          messages: [{ role: "user", content: prompt }],
+          messages: [
+            ...(instruction ? [{ role: "system", content: instruction }] : []),
+            { role: "user", content: prompt },
+          ],
         } });
         return chatSse(upstreamArgs);
       }

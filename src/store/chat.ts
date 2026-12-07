@@ -3,7 +3,7 @@ import { uid, type SkillId } from '../domain/types';
 import type { Series } from '../domain/series';
 import { CHAT_PROMPT_LIMIT } from '../../functions/generationRules';
 import { ApiError, callApiStream, errorMessage, type credentials } from '../lib/api';
-import { chatSkills } from '../lib/skills';
+import { chatSkills, STORYBOARD_CHAT_SKILL } from '../lib/skills';
 import { finishJob, startJob, updateJob } from './jobs';
 
 export type EpisodeTarget = { seriesId: string; episodeId: string };
@@ -271,7 +271,7 @@ export async function runChatSend(id: string, { text, prompt, skill, target, aut
     const source = appendMessage(id, { role: 'user', text, skill, target });
     updateJob(jobId, { detail: `模型 ${auth.model} 正在生成` });
     let started = false;
-    const data = await callApiStream('chat', { ...auth, prompt }, accumulated => {
+    const data = await callApiStream('chat', { ...auth, prompt, skill: skill === STORYBOARD_CHAT_SKILL ? skill : undefined }, accumulated => {
       if (accumulated.length > MESSAGE_LIMIT) throw new ApiError('chat_output_too_long');
       if (!started) { started = true; updateJob(jobId, { detail: '已收到首段，正在续写' }); }
       setDraft(id, messageId, accumulated, source);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { makeEpisode, makeSeries } from '../src/domain/series';
 import { makeShot, type Asset } from '../src/domain/types';
-import { collectSeriesAssets } from '../src/features/projects/seriesAssets';
+import { collectSeriesAssets, groupSeriesAssets } from '../src/features/projects/seriesAssets';
 
 const asset = (id: string, name: string, fields: Partial<Asset> = {}): Asset => ({ id, name, kind: 'character', description: '', lock: '', ...fields });
 
@@ -45,4 +45,21 @@ test('封面选最早有图的一集，图片版本按 ID 去重且不回填其�
   assert.equal(master.cover.episodeNumber, 1);
   assert.equal(master.imageVersionCount, 0);
   assert.deepEqual(series, original);
+});
+
+test('图库将跨集基础形态与变体放进同一角色，同时保留各个资产版本', () => {
+  const first = { ...makeEpisode(1), assets: [asset('battle', '阿青·战损'), asset('night', '阿青・夜行'), asset('p1', '阿青', { kind: 'prop' }), asset('alone', '老剑师 · 夜行')],
+    shots: [{ ...makeShot(1), assetIds: ['battle'] }] };
+  const second = { ...makeEpisode(2), assets: [asset('base', '阿青'), asset('c2', '阿青 / 战损', { imageId: 'img' }), asset('c3', '阿青 · 战损')],
+    shots: [{ ...makeShot(2), assetIds: ['c3'] }] };
+  const assets = collectSeriesAssets({ ...makeSeries('山门'), episodes: [second, first] });
+  const original = structuredClone(assets);
+  const cards = groupSeriesAssets(assets);
+  assert.deepEqual(cards.map(({ kind, name, forms }) => [kind, name, forms.map(form => form.label)]), [
+    ['character', '阿青', ['基础形态', '战损', '夜行']], ['prop', '阿青', ['阿青']], ['character', '老剑师', ['夜行']],
+  ]);
+  const battle = cards[0].forms[1];
+  assert.equal(battle.cover.asset.id, 'c2');
+  assert.deepEqual(battle.versions.map(item => [item.episodeNumber, item.asset.id, item.shotNumbers]), [[1, 'battle', [1]], [2, 'c2', []], [2, 'c3', [2]]]);
+  assert.deepEqual(assets, original);
 });

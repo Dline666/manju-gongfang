@@ -14,6 +14,7 @@ import { STORYBOARD_CHAT_SKILL, builtinSkillText, chatSkillBlock, chatSkills, st
 import { normalizeStyle } from '../../lib/styleLibrary';
 import { setSettings, updateSeries, useStudio } from '../../store/studio';
 import { CHAT_PROMPT_LIMIT, VIDEO_ATTACHMENT_LIMIT, videoDurationRange } from '../../../functions/generationRules';
+import { chatPromptLength } from '../../../functions/storyboardContract';
 import StyleSetupDialog from '../episode/StyleSetupDialog';
 import StyleLibrary from './StyleLibrary';
 
@@ -125,7 +126,8 @@ function ChatRule({ inSeries, own, global, save, skill, series, episodeId }: Sco
   const episode = series?.episodes.find(item => item.id === episodeId) ?? series?.episodes[0];
   const setup = series ? withSeriesSetup(episode ?? sample, series) : sample;
   const constraints = seriesPromptBlocks(setup, id === STORYBOARD_CHAT_SKILL ? 'director' : 'chat', global);
-  const tooLong = [...constraints.map(block => block.text), ruleText].filter(Boolean).join('\n\n---\n\n').length > CHAT_PROMPT_LIMIT;
+  const prompt = [...constraints.map(block => block.text), ruleText].filter(Boolean).join('\n\n---\n\n');
+  const tooLong = chatPromptLength(prompt, id) > CHAT_PROMPT_LIMIT;
   const onSave = () => save(set => {
     const builtinSkills = { ...set.builtinSkills };
     if (draft === undefined || (!inSeries && draft === builtinSkillText(id))) delete builtinSkills[id];
@@ -136,7 +138,7 @@ function ChatRule({ inSeries, own, global, save, skill, series, episodeId }: Sco
     <div className="section-title"><h3>{skill.name}</h3><span className="small muted">聊天室选择此规则时发送</span></div>
     <p className="muted">{skill.description}</p>
     {inSeries && <ScopeControl owned={editable} onOverride={() => setDraft(inherited)} onFollow={() => setDraft(undefined)} />}
-    {id === STORYBOARD_CHAT_SKILL && <Fold title="固定输出契约" meta="随请求发送 · 不可编辑"><textarea readOnly aria-label="固定输出契约" rows={12} value={storyboardOutputContract} /></Fold>}
+    {id === STORYBOARD_CHAT_SKILL && <Fold title="固定输出契约" meta="作为系统指令发送 · 不可编辑"><textarea readOnly aria-label="固定输出契约" rows={12} value={storyboardOutputContract} /></Fold>}
     <Field label={id === STORYBOARD_CHAT_SKILL ? '创作正文' : '规则正文'} hint={id === STORYBOARD_CHAT_SKILL ? '只调整创作要求。固定 JSON 契约仍会随请求发送。' : '这里的正文会在选中本规则时随聊天请求发送。'}>
       <textarea rows={12} value={body} disabled={!editable} onChange={event => setDraft(event.target.value)} />
     </Field>

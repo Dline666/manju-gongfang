@@ -46,8 +46,10 @@ function currentShot(episodeId: string, shotId: string, revision?: number, serie
 export function speechLines(episode: Project, shot: Shot) {
   return shot.dialogues.filter(line => line.text.trim()).map(line => {
     const name = speakerName(episode, line);
-    const speaker = episode.assets.find(asset => asset.id === line.speakerId)
-      ?? (name ? episode.assets.find(asset => asset.kind === 'character' && asset.name === name) : undefined);
+    const bound = episode.assets.find(asset => asset.id === line.speakerId && asset.kind === 'character');
+    const named = !bound && name ? episode.assets.filter(asset => asset.kind === 'character' && asset.name.trim() === name.trim()) : [];
+    if (!bound && named.length > 1) throw new Error(`镜头 ${shot.number} 的「${name}」匹配多个角色，请核对本集资产。`);
+    const speaker = bound ?? named[0];
     const voice = episode.assets.find(asset => asset.kind === 'voice' && asset.id === speaker?.voiceAssetId)
       ?? (!speaker ? episode.assets.find(asset => asset.kind === 'voice') : undefined);
     if (!voice?.voiceId) throw new Error(`镜头 ${shot.number} 的${speaker?.name || name || '旁白'}尚未绑定音色，请到剧集资产里选择。`);

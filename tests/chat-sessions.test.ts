@@ -51,6 +51,7 @@ test('取消一个会话不影响另一个会话的草稿', () => {
 const studio = await import('../src/store/studio');
 const conversion = await import('../src/features/chat/conversion');
 const { CHAT_PROMPT_LIMIT } = await import('../functions/generationRules');
+const { storyboardOutputContract } = await import('../functions/storyboardContract');
 
 test('从本集原文直接转换：无需打开聊天室，复用绑定并防止重复发送', async t => {
   chat.resetChat();
@@ -110,6 +111,17 @@ test('总 prompt 超限或目标集已删除时拒绝，且不创建会话', () 
   assert.equal(chat.getChat().sessions.length, 0);
 });
 
+test('分镜预检为固定系统契约保留空间，刚好达标时保留完整剧本', () => {
+  studio.setKey(studio.getStudio().settings.scriptProvider, 'fixture-key');
+  const skill = 'screenplay-to-storyboard-json';
+  const overhead = conversion.prepareChatSend('剧', skill, undefined, [], true).prompt.length - 1;
+  const screenplay = '剧'.repeat(CHAT_PROMPT_LIMIT - storyboardOutputContract.length - overhead);
+  const { prompt } = conversion.prepareChatSend(screenplay, skill, undefined, [], true);
+  assert.ok(prompt.endsWith(`用户：${screenplay}`));
+  assert.equal(prompt.length + storyboardOutputContract.length, CHAT_PROMPT_LIMIT);
+  assert.throws(() => conversion.prepareChatSend(`${screenplay}尾`, skill, undefined, [], true), /超过.*未截断/);
+});
+
 test('生成消息的目标独立于会话重新绑定，存档不会截断原文', () => {
   chat.resetChat();
   const old = { seriesId: 'old', episodeId: 'one' };
@@ -167,7 +179,8 @@ test('分镜转换采用锁定系列的 Skill 和当前视频模型限制；无�
     studio.updateSeries(owner.id, { promptConfig: { v: 3, overrides: { builtinSkills: { [skill]: '系列创作要求' } } } });
     const text = '保存的完整剧本';
     const bound = conversion.prepareChatSend(text, skill, { seriesId: owner.id, episodeId: owner.episodes[0].id }, [], true);
-    assert.match(bound.prompt, /固定输出契约/);
+    assert.doesNotMatch(bound.prompt, /固定输出契约/);
+    assert.ok(bound.prompt.endsWith(`用户：${text}`));
     assert.match(bound.prompt, /系列创作要求/);
     assert.doesNotMatch(bound.prompt, /全局创作要求/);
     assert.match(bound.prompt, /MiniMax-H3-Max.*5–15 秒的整数.*最多 9 张/);

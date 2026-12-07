@@ -530,13 +530,9 @@ test('只有三条真实聊天规则；系列按规则覆盖而非复制全局',
   assert.equal(chatSkillBlock('script', { script: '备份里的旧剧本正文' }), '');
 });
 
-test('分镜固定契约在创作正文之前发送，清空正文也保留契约', () => {
+test('分镜创作正文不重复拼入固定契约，允许清空正文', () => {
   const id = 'screenplay-to-storyboard-json';
-  assert.ok(!chatSkills.find(skill => skill.id === id)!.template.includes(storyboardOutputContract));
-  const modified = chatSkillBlock(id, { [id]: '调快节奏' });
-  assert.ok(modified.indexOf(storyboardOutputContract) >= 0);
-  assert.ok(modified.indexOf(storyboardOutputContract) < modified.indexOf('调快节奏'));
-  const empty = chatSkillBlock(id, { [id]: '' }, [id]);
-  assert.ok(empty.includes(storyboardOutputContract));
-  assert.doesNotMatch(empty, /【创作正文】/);
+  assert.ok(!chatSkillBlock(id).includes(storyboardOutputContract));
+  assert.equal(chatSkillBlock(id, { [id]: '调快节奏' }), '【剧本生分镜 JSON】\n调快节奏');
+  assert.equal(chatSkillBlock(id, { [id]: '' }), '');
 });

@@ -13,24 +13,13 @@
  * - `assetId` 引用必须存在于顶层登记，缺失时从镜头引用与文本里补齐并标明「补齐项」。
  */
 import { uid, type Asset, type AssetKind, type Dialogue, type Shot } from '../domain/types';
+import { ANGLES_ENUM, ASSET_KINDS, DIALOGUE_TAIL, MAX_DURATION, MAX_SHOTS, MIN_DURATION, MIN_SHOTS, MOVEMENTS_ENUM, ROLES_ENUM, SHOT_SIZES_ENUM } from '../../functions/storyboardContract';
 
-export const SHOT_SIZES_ENUM = ['远景', '全景', '中景', '近景', '特写'] as const;
-export const MOVEMENTS_ENUM = ['固定', '推', '拉', '摇', '移', '跟', '升降', '环绕'] as const;
-export const ANGLES_ENUM = ['平视', '俯视', '仰视'] as const;
-export const ROLES_ENUM = ['subject', 'background', 'prop'] as const;
-export const ASSET_KINDS: AssetKind[] = ['character', 'scene', 'prop'];
+export { ANGLES_ENUM, ASSET_KINDS, DIALOGUE_TAIL, MAX_DURATION, MAX_SHOTS, MIN_DURATION, MIN_SHOTS, MOVEMENTS_ENUM, ROLES_ENUM, SHOT_SIZES_ENUM } from '../../functions/storyboardContract';
 
-/** 单镜时长硬边界（秒）。 */
-export const MIN_DURATION = 0.5;
-export const MAX_DURATION = 30;
 /** 提示词要求的单镜时长区间；本期只用于提示，不用于阻断（第八节）。 */
 export const SUGGESTED_MIN_DURATION = 10;
 export const SUGGESTED_MAX_DURATION = 15;
-/** 新规则：4–6 镜。 */
-export const MIN_SHOTS = 4;
-export const MAX_SHOTS = 6;
-/** 台词必须在镜头结束前这么久的余量说完。 */
-export const DIALOGUE_TAIL = 0.3;
 
 export type StoryboardJsonShotAsset = { assetId: string; role: 'subject' | 'background' | 'prop' };
 export interface StoryboardJsonDialogue { speaker: string; text: string; emotion?: string }
@@ -122,7 +111,7 @@ export function validateStoryboardJson(input: unknown, options: { screenplay?: s
     const assetId = text(item.assetId).trim();
     if (!assetId) continue;
     const kind = text(item.kind).trim() as AssetKind;
-    if (!ASSET_KINDS.includes(kind)) continue;
+    if (!(ASSET_KINDS as readonly AssetKind[]).includes(kind)) continue;
     if (registry.has(assetId)) continue;
     registry.set(assetId, { assetId, kind, name: text(item.name).trim() || assetId, description: text(item.description).trim() });
   }

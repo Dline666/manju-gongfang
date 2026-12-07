@@ -172,9 +172,9 @@ try {
     if (width === 1440) {
       const marker = '原文末尾：钥匙仍在庭院。';
       const screenplay = '庭院里的分镜测试。'.repeat(1100) + marker;
-      let requestPrompt;
+      let chatBody;
       await page.route('**/functions/v1/app?action=chat', route => {
-        requestPrompt = route.request().postDataJSON().prompt;
+        chatBody = route.request().postDataJSON();
         return route.fulfill({ json: { ok: true, data: { text: JSON.stringify(payload) } } });
       });
       const secondId = await page.evaluate(async ({ seriesId, screenplay }) => {
@@ -187,7 +187,9 @@ try {
       await page.goto(`http://127.0.0.1:5173/#/library/${seeded.seriesId}/${secondId}`);
       await page.getByRole('button', { name: '用本集剧本生成分镜', exact: true }).click();
       await page.getByRole('button', { name: '导入分镜', exact: true }).click();
-      assert.ok(requestPrompt?.includes(screenplay), '发送给模型的请求应包含整份剧本和末尾标记');
+      assert.equal(chatBody?.skill, 'screenplay-to-storyboard-json', '请求应指明由后端注入分镜契约');
+      assert.ok(chatBody?.prompt.endsWith(screenplay), '请求应包含整份剧本和末尾标记');
+      assert.doesNotMatch(chatBody.prompt, /固定输出契约/, '用户消息不重复携带固定契约');
       await page.getByRole('dialog').getByRole('button', { name: '导入（会覆盖）', exact: true }).click();
       await page.getByRole('dialog').getByRole('button', { name: '确认覆盖并导入', exact: true }).click();
       await page.waitForURL(`**/#/library/${seeded.seriesId}/${secondId}`);

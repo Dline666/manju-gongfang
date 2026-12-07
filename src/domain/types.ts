@@ -25,6 +25,8 @@ export interface Asset {
   sceneLayoutId?: string;
   /** 代称：同一个人在原文里的其它叫法（小青、青儿）。 */
   aliases?: string[];
+  /** 记录导入时选定的系列资产版本；使用资产时不回查来源集。 */
+  seriesSource?: { episodeId: string; episodeNumber: number; episodeTitle: string; assetId: string; version: string };
 }
 /** 剧本步骤顺带产出的资产：模型给的形状，落地时转成 Asset。 */
 export interface ScriptAsset {
